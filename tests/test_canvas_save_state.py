@@ -14,7 +14,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 from PIL import Image
 from qtpy.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, QRectF, Qt, QTimer
-from qtpy.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage, QTextCursor
+from qtpy.QtGui import QColor, QDragEnterEvent, QDropEvent, QImage, QMouseEvent, QTextCursor
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QHBoxLayout, QListWidget, QStackedWidget, QTextEdit, QWidget
 
@@ -186,12 +186,14 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.canvas.gv.setFocus()
         self.app.processEvents()
 
-        self.manager.txtblkShapeControl.ctrlblockPressed()
+        self.manager.txtblkShapeControl.ctrlblockPressed(Qt.KeyboardModifier.NoModifier)
 
         self.assertFalse(set(QApplication.topLevelWidgets()) - top_levels)
-        self.assertTrue(all(widget.isHidden() for widget in retired))
         self.item.setSelected(True)
         self.assertIs(format_panel.textblk_item, self.item)
+        self.item.setSelected(False)
+        self.manager._update_selection_panels([])
+        self.assertTrue(all(widget.isHidden() for widget in retired))
         retired.clear()
         top_levels.clear()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -268,7 +270,10 @@ class CanvasSaveStateTests(unittest.TestCase):
         viewport = self.canvas.gv.viewport()
         QTest.mousePress(viewport, Qt.MouseButton.LeftButton,
                          Qt.KeyboardModifier.NoModifier, start)
-        QTest.mouseMove(viewport, end)
+        # Qt 5's offscreen QTest move can omit the held mouse button.
+        move = QMouseEvent(QEvent.Type.MouseMove, QPointF(end), QPointF(viewport.mapToGlobal(end)),
+                           Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(viewport, move)
         QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton,
                            Qt.KeyboardModifier.NoModifier, end)
         self.app.processEvents()

@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import numpy as np
-from qtpy.QtCore import QCoreApplication, QEvent, QPointF, QRectF
+from qtpy.QtCore import QCoreApplication, QEvent, QPointF, QRectF, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QMainWindow, QVBoxLayout, QWidget
 
@@ -49,6 +49,7 @@ class EditingLayerOpacityTests(unittest.TestCase):
         self.bar = BottomBar(self.window)
         self.bar.editingLayerSlider.valueChanged.connect(self.canvas.setEditingLayerOpacityBySlider)
         self.bar.originalSlider.valueChanged.connect(self.canvas.setOriginalTransparencyBySlider)
+        self.canvas.toggle_layer_opacity.connect(self.bar.toggle_layer_opacity)
         layout = QVBoxLayout(central)
         layout.addWidget(self.canvas.gv)
         layout.addWidget(self.panel)
@@ -82,6 +83,25 @@ class EditingLayerOpacityTests(unittest.TestCase):
         pcfg.drawpanel = self.old_config
         pcfg.original_transparency = self.old_original
         pcfg.mask_transparency = self.old_mask
+
+    def test_letter_o_toggles_original_and_result_only_in_text_mode(self) -> None:
+        self.canvas.editor_index = 1
+        viewport = self.canvas.gv.viewport()
+        self.canvas.gv.setFocus()
+        self.bar.editingLayerSlider.setValue(60)
+        QTest.keyClick(viewport, Qt.Key.Key_O)
+        self.assertEqual(self.bar.editingLayerSlider.value(), 0)
+        self.assertEqual(self.bar.originalSlider.value(), 100)
+        self.assertEqual(self.canvas.textLayer.opacity(), 0)
+        self.assertEqual(self.canvas.drawingLayer.opacity(), 0)
+        QTest.keyClick(viewport, Qt.Key.Key_O, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(self.bar.editingLayerSlider.value(), 0)
+        QTest.keyClick(viewport, Qt.Key.Key_O)
+        self.assertEqual(self.bar.editingLayerSlider.value(), 100)
+        self.assertEqual(self.bar.originalSlider.value(), 0)
+        self.canvas.editor_index = 0
+        QTest.keyClick(viewport, Qt.Key.Key_O)
+        self.assertEqual(self.bar.editingLayerSlider.value(), 100)
 
     def test_slider_dims_both_layers_without_changing_drawing_pixels(self) -> None:
         drawing = pixmap2ndarray(self.canvas.drawingLayer.get_drawed_pixmap())
