@@ -39,6 +39,15 @@ Small changes to one handler can otherwise affect a later, unrelated action.
 | Inpaint completion or failure | Restore input only for the tool that is still selected and visible. A temporary busy state must not discard a valid line anchor; completion must not reactivate a tool the user left. |
 | Leaving the view | Hide guides, and keep modifier-key events from recreating them outside the canvas. |
 
+Polygon inpainting owns a list of page-space vertices in `Canvas`, separate
+from brush masks and text rectangles. Enter or clicking within four viewport
+pixels of the first vertex closes a polygon with at least three vertices. Ctrl
+bypasses start-point snapping in both preview and input. Left-click vertices select inpainting; right-click vertices select restoration
+of the original image inside the polygon. Escape or the opposite mouse button
+cancels the draft; completion hands its clipped interior mask to the same selection
+submission path as the wand. The draft is a control overlay, excluded from
+export and history; tool/page/history/deactivation boundaries discard it.
+
 Keep brush, shape-fill, and text-creation gestures independent. Paint and eraser
 anchors must not connect to each other, and magic wand must remain outside the
 brush-segment path. Coordinate conversion must agree between mouse events,
@@ -95,7 +104,7 @@ failure paths when changing drawing pixels or render state.
 | Brush and shape gestures | `tests/test_brush_lines.py`, `tests/test_shape_fill.py` |
 | Stroke cleanup and cursor handoff | `tests/test_canvas_stroke_lifecycle.py`, `tests/test_canvas_cursor_lifecycle.py` |
 | Inpaint scheduling and drawing profiles | `tests/test_canvas_inpaint_lifecycle.py`, `tests/test_drawing_inpainter.py` |
-| Wand selection and preview lifetime | `tests/test_inpaint_magic_wand.py`, `tests/test_magic_wand_canvas.py` |
+| Wand selection and preview lifetime | `tests/test_inpaint_magic_wand.py`, `tests/test_magic_wand_canvas.py`, `tests/test_inpaint_polygon.py` |
 | Configuration and save/export | `tests/test_drawpanel_config.py`, `tests/test_editing_layer_opacity.py` |
 
 Shared scene-event changes also need coverage for path ordering, text alpha-mask

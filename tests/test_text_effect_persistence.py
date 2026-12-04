@@ -919,6 +919,25 @@ class TextEffectPersistenceTest(unittest.TestCase):
                 text_styles[:] = old_styles
                 pcfg.text_styles_path = old_style_path
 
+    def test_automatic_no_stroke_removes_only_primary_and_does_not_create_empty_card(self):
+        block = TextBlock()
+        block.recalulate_stroke_width()
+        self.assertEqual(block.fontformat.text_effects.effects, ())
+        block.set_font_colors(fg_colors=[250, 250, 250], bg_colors=[249, 249, 249])
+        shadow = ShadowEffect()
+        stack = block.fontformat.text_effects
+        block.fontformat.text_effects = TextEffectStack(
+            overall_opacity=0.7, effects=(*stack.effects, shadow),
+        )
+        block.recalulate_stroke_width()
+        self.assertEqual(block.fontformat.text_effects.effects, (shadow,))
+        self.assertEqual(block.fontformat.text_effects.overall_opacity, 0.7)
+        block.recalulate_stroke_width()
+        self.assertEqual(block.fontformat.text_effects.effects, (shadow,))
+        payload = json.loads(json.dumps(block, cls=TextBlkEncoder))
+        restored = TextBlock(**payload)
+        self.assertEqual(restored.fontformat.text_effects.effects, (shadow,))
+
     def test_ocr_stroke_detection_updates_only_primary_width(self):
         second = StrokeEffect(width=0.8, paint=SolidPaint((8, 9, 10)))
         gradient = LinearGradientPaint(stops=(

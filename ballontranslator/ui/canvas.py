@@ -5,8 +5,8 @@ import os
 
 from qtpy.QtWidgets import QApplication, QMenu, QGraphicsScene, QGraphicsSceneDragDropEvent , QGraphicsView, QGraphicsSceneDragDropEvent, QGraphicsRectItem, QGraphicsItem, QScrollBar, QGraphicsPixmapItem, QGraphicsSceneMouseEvent, QGraphicsSceneContextMenuEvent, QRubberBand
 from qtpy.QtCore import Qt, QRectF, QPointF, QPoint, Signal, QSize, QSizeF, QEvent, QTimer
-from qtpy.QtGui import QKeySequence, QPixmap, QImage, QHideEvent, QKeyEvent, QMouseEvent, QWheelEvent, QResizeEvent, QPainter, QPen, QPainterPath, QCursor, QNativeGestureEvent
-from qtpy.QtWidgets import QGraphicsLineItem, QGraphicsPathItem
+from qtpy.QtGui import QKeySequence, QPixmap, QImage, QHideEvent, QKeyEvent, QMouseEvent, QWheelEvent, QResizeEvent, QPainter, QPen, QPainterPath, QCursor, QNativeGestureEvent, QPolygonF
+from qtpy.QtWidgets import QGraphicsLineItem, QGraphicsPathItem, QGraphicsEllipseItem
 from qtpy.QtCore import QLineF
 from qtpy.QtGui import QBrush, QColor, QPainterPathStroker
 
@@ -38,6 +38,9 @@ CANVAS_SCALE_MIN = 0.01
 CANVAS_SCALE_SPEED = 0.1
 
 
+INPAINT_POLYGON_SNAP_PIXELS = 4
+
+
 class CustomGV(QGraphicsView):
     ctrl_pressed = False
     scale_up_signal = Signal()
@@ -61,8 +64,11 @@ class CustomGV(QGraphicsView):
 
     def viewportEvent(self, event: QEvent) -> bool:
         canvas = self.canvas
-        if canvas is not None and canvas._brush_anchor is not None and event.type() == QEvent.Type.Leave:
-            canvas.brush_line_preview.hide()
+        if canvas is not None and event.type() == QEvent.Type.Leave:
+            if canvas._brush_anchor is not None:
+                canvas.brush_line_preview.hide()
+            if canvas._inpaint_polygon_points:
+                canvas.inpaint_polygon_preview.hide()
         if canvas is not None and canvas._magic_wand_hover_enabled:
             etype = event.type()
             if etype in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
@@ -78,7 +84,21 @@ class CustomGV(QGraphicsView):
                     self.magic_wand_hover.emit(self.mapToScene(pos))
             elif etype == QEvent.Type.Leave:
                 self.magic_wand_hover_left.emit()
-        return super().viewportEvent(event)
+        result = super().viewportEvent(event)
+        if (
+            canvas is not None
+            and canvas.drawMode()
+            and canvas.image_edit_mode == ImageEditMode.InpaintTool
+            and canvas.painting_shape == PenShape.Polygon
+            and not canvas.mid_btn_pressed
+            and event.type() in (
+                QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonRelease,
+            )
+        ):
+            # Qt의 미리보기 hit test와 손 도구 처리가 끝난 뒤 십자를 복원한다.
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        return result
 
     def wheelEvent(self, event : QWheelEvent) -> None:
         # qgraphicsview always scroll content according to wheelevent
@@ -101,9 +121,10 @@ class CustomGV(QGraphicsView):
             modifiers = event.modifiers()
             # Python 3.11.4 Flag inversion includes an unnamed Qt mask bit.
             # Clear only a present flag; Qt may already omit the released key.
-            self.canvas.update_brush_line_preview(
-                self.canvas.scene_cursor_pos(), modifiers ^ (modifiers & modifier),
-            )
+            modifiers ^= modifiers & modifier
+            position = self.canvas.scene_cursor_pos()
+            self.canvas.update_brush_line_preview(position, modifiers)
+            self.canvas._update_inpaint_polygon_preview(position, modifiers)
         return super().keyReleaseEvent(event)
 
     def keyPressEvent(self, e: QKeyEvent) -> None:
@@ -111,7 +132,9 @@ class CustomGV(QGraphicsView):
         if key == QKEY.Key_Control:
             self.ctrl_pressed = True
         if self.canvas is not None and key in (QKEY.Key_Shift, QKEY.Key_Control):
-            self.canvas.update_brush_line_preview(self.canvas.scene_cursor_pos(), e.modifiers())
+            position = self.canvas.scene_cursor_pos()
+            self.canvas.update_brush_line_preview(position, e.modifiers())
+            self.canvas._update_inpaint_polygon_preview(position, e.modifiers())
 
         if self.canvas is not None and self.canvas.path_reorder_active:
             return super().keyPressEvent(e)
@@ -191,6 +214,7 @@ class Canvas(QGraphicsScene):
     begin_scale_tool = Signal(QPointF)
     scale_tool = Signal(QPointF)
     end_scale_tool = Signal()
+    inpaint_polygon_finished = Signal(QPolygonF, bool)
     magic_wand_clicked = Signal(QPointF, bool)
     image_layers_updated = Signal()
     canvas_undostack_changed = Signal()
@@ -332,6 +356,22 @@ class Canvas(QGraphicsScene):
         self.shape_fill_composite_preview.setShapeMode(QGraphicsPixmapItem.ShapeMode.BoundingRectShape)
         self.shape_fill_composite_preview.setData(CONTROL_ITEM_DATA_KEY, True)
         self.shape_fill_composite_preview.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self._inpaint_polygon_points: list[QPointF] = []
+        self._inpaint_polygon_button = Qt.MouseButton.NoButton
+        self.inpaint_polygon_preview = QGraphicsPathItem(self.baseLayer)
+        self.inpaint_polygon_preview.setData(CONTROL_ITEM_DATA_KEY, True)
+        self.inpaint_polygon_preview.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.inpaint_polygon_preview.setZValue(20)
+        polygon_pen = QPen(QColor(127, 0, 127), 1, Qt.PenStyle.DashLine)
+        polygon_pen.setCosmetic(True)
+        self.inpaint_polygon_preview.setPen(polygon_pen)
+        self.inpaint_polygon_preview.setBrush(QColor(127, 0, 127, 70))
+        self.inpaint_polygon_preview.hide()
+        self.inpaint_polygon_start = QGraphicsEllipseItem(self.inpaint_polygon_preview)
+        self.inpaint_polygon_start.setPen(polygon_pen)
+        self.inpaint_polygon_start.setBrush(QColor(127, 0, 127, 127))
+        self.inpaint_polygon_start.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.inpaint_polygon_start.setData(CONTROL_ITEM_DATA_KEY, True)
         self.brush_line_preview = QGraphicsLineItem(self.baseLayer)
         self.brush_line_preview.setData(CONTROL_ITEM_DATA_KEY, True)
         self.brush_line_preview.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
@@ -756,6 +796,15 @@ class Canvas(QGraphicsScene):
             event.accept()
             return
 
+        if self._inpaint_polygon_points and key in (QKEY.Key_Return, QKEY.Key_Enter):
+            self._finish_inpaint_polygon()
+            event.accept()
+            return
+
+        if key == QKEY.Key_Escape and self.cancel_inpaint_polygon():
+            event.accept()
+            return
+
         if key == QKEY.Key_Escape and self.cancel_shape_fill():
             event.accept()
             return
@@ -816,15 +865,15 @@ class Canvas(QGraphicsScene):
             self.textEditMode()
             and key in QNUMERIC_KEYS
             and modifiers in (
-                Qt.KeyboardModifier.NoModifier,
-                Qt.KeyboardModifier.KeypadModifier,
+                Qt.KeyboardModifier.AltModifier,
+                Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.KeypadModifier,
             )
         ):
             self.apply_text_style.emit((QNUMERIC_KEYS[key] - 1) % 10)
             event.accept()
             return
         elif (
-            self.drawMode()
+            (self.textEditMode() or self.drawMode())
             and key in QNUMERIC_KEYS
             and modifiers in (
                 Qt.KeyboardModifier.NoModifier,
@@ -893,7 +942,7 @@ class Canvas(QGraphicsScene):
             self.updateLayers()
 
     def addStrokeImageItem(self, pos: QPointF, pen: QPen, erasing: bool = False) -> None:
-        if self.painting_shape == PenShape.MagicWand:
+        if self.painting_shape in (PenShape.MagicWand, PenShape.Polygon):
             return
         if self.stroke_img_item is not None:
             self.stroke_img_item.startNewPoint(pos)
@@ -937,7 +986,7 @@ class Canvas(QGraphicsScene):
     def update_brush_line_preview(self, scene_pos: QPointF, modifiers: Qt.KeyboardModifier) -> None:
         if (
             self._brush_anchor is None or not self.drawMode() or not self.painting
-            or self.painting_shape == PenShape.MagicWand
+            or self.painting_shape in (PenShape.MagicWand, PenShape.Polygon)
             or self._brush_stroke_button != Qt.MouseButton.NoButton
             or not modifiers & Qt.KeyboardModifier.ShiftModifier
             or modifiers & Qt.KeyboardModifier.AltModifier
@@ -1008,6 +1057,75 @@ class Canvas(QGraphicsScene):
                 self.end_create_textblock.emit(rect)
                 textblk_created = True
         return textblk_created
+
+    def cancel_inpaint_polygon(self) -> bool:
+        """Discard unfinished vertices without modifying page pixels or history.
+
+        >>> callable(Canvas.cancel_inpaint_polygon)
+        True
+        """
+        active = bool(self._inpaint_polygon_points)
+        self._inpaint_polygon_points.clear()
+        self._inpaint_polygon_button = Qt.MouseButton.NoButton
+        self.inpaint_polygon_preview.hide()
+        self.inpaint_polygon_preview.setPath(QPainterPath())
+        return active
+
+    def _inpaint_polygon_near_start(
+        self, scene_pos: QPointF,
+        modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    ) -> bool:
+        if modifiers & Qt.KeyboardModifier.ControlModifier or len(self._inpaint_polygon_points) < 3:
+            return False
+        # Closure tolerance is in viewport pixels, independent of canvas zoom.
+        start = self.gv.mapFromScene(self.baseLayer.mapToScene(self._inpaint_polygon_points[0]))
+        pointer = self.gv.mapFromScene(scene_pos)
+        delta = pointer - start
+        return delta.x() ** 2 + delta.y() ** 2 <= INPAINT_POLYGON_SNAP_PIXELS ** 2
+
+    def _update_inpaint_polygon_preview(
+        self, scene_pos: QPointF,
+        modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    ) -> None:
+        if not self._inpaint_polygon_points:
+            return
+        closing = self._inpaint_polygon_near_start(scene_pos, modifiers)
+        points = list(self._inpaint_polygon_points)
+        if not closing:
+            points.append(self.baseLayer.mapFromScene(scene_pos))
+        path = QPainterPath(points[0])
+        for point in points[1:]:
+            path.lineTo(point)
+        if len(points) >= 3:
+            path.closeSubpath()
+        self.inpaint_polygon_preview.setPath(path)
+        radius = INPAINT_POLYGON_SNAP_PIXELS / max(self.scale_factor, 0.001)
+        start = points[0]
+        self.inpaint_polygon_start.setRect(start.x() - radius, start.y() - radius, radius * 2, radius * 2)
+        self.inpaint_polygon_start.setBrush(QColor(127, 0, 127, 220 if closing else 70))
+        self.inpaint_polygon_preview.show()
+
+    def _finish_inpaint_polygon(self) -> None:
+        if len(self._inpaint_polygon_points) < 3:
+            return
+        polygon = QPolygonF(self._inpaint_polygon_points)
+        erasing = self._inpaint_polygon_button == Qt.MouseButton.RightButton
+        self.cancel_inpaint_polygon()
+        self.inpaint_polygon_finished.emit(polygon, erasing)
+
+    def _add_inpaint_polygon_vertex(
+        self, scene_pos: QPointF,
+        modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    ) -> None:
+        if self._inpaint_polygon_near_start(scene_pos, modifiers):
+            self._finish_inpaint_polygon()
+            return
+        point = self.baseLayer.mapFromScene(scene_pos)
+        if not self._inpaint_polygon_points and not self.baseLayer.rect().contains(point):
+            return
+        if not self._inpaint_polygon_points or point != self._inpaint_polygon_points[-1]:
+            self._inpaint_polygon_points.append(point)
+        self._update_inpaint_polygon_preview(scene_pos, modifiers)
 
     def cancel_shape_fill(self) -> bool:
         if self._shape_fill_origin is None:
@@ -1208,6 +1326,11 @@ class Canvas(QGraphicsScene):
             self.hscroll_bar.setValue(int(self.hscroll_bar.value() - delta_pos.x()))
             self.vscroll_bar.setValue(int(self.vscroll_bar.value() - delta_pos.y()))
             
+        elif self._inpaint_polygon_points:
+            self._update_inpaint_polygon_preview(event.scenePos(), event.modifiers())
+            event.accept()
+            return
+
         elif self._shape_fill_origin is not None:
             rect = QRectF(self._shape_fill_origin, self.baseLayer.mapFromScene(event.scenePos()))
             config = pcfg.drawpanel
@@ -1271,6 +1394,7 @@ class Canvas(QGraphicsScene):
         self.text_move_session.cancel()
         self.reset_brush_line()
         self.cancel_shape_fill()
+        self.cancel_inpaint_polygon()
         self.alpha_mask_edit_session.deactivate()
         self.cancel_path_reorder()
         self.end_scale_tool.emit()
@@ -1380,6 +1504,21 @@ class Canvas(QGraphicsScene):
             event.accept()
             return
         
+        if (
+            self.imgtrans_proj.img_valid
+            and self.drawMode()
+            and self.image_edit_mode == ImageEditMode.InpaintTool
+            and self.painting_shape == PenShape.Polygon
+        ):
+            if btn in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+                if self._inpaint_polygon_points and btn != self._inpaint_polygon_button:
+                    self.cancel_inpaint_polygon()
+                else:
+                    self._inpaint_polygon_button = btn
+                    self._add_inpaint_polygon_vertex(event.scenePos(), event.modifiers())
+            event.accept()
+            return
+
         if self.imgtrans_proj.img_valid:
             if self.drawMode() and self.image_edit_mode == ImageEditMode.ShapeFillTool:
                 if self._shape_fill_origin is None and btn in (
@@ -1620,6 +1759,7 @@ class Canvas(QGraphicsScene):
         self.alpha_mask_edit_session.deactivate()
         self.cancel_path_reorder()
         self.cancel_shape_fill()
+        self.cancel_inpaint_polygon()
         self.editing_textblkitem = None
         if self.stroke_img_item is not None:
             self.removeItem(self.stroke_img_item)
@@ -1676,6 +1816,7 @@ class Canvas(QGraphicsScene):
         self.reset_brush_line()
         self.text_move_session.cancel()
         self.cancel_shape_fill()
+        self.cancel_inpaint_polygon()
         self.alpha_mask_edit_session.deactivate()
         self.cancel_path_reorder()
         if self.creating_textblock:
@@ -1825,6 +1966,7 @@ class Canvas(QGraphicsScene):
         self.text_move_session.cancel()
         self.hide_rubber_band()
         self.cancel_shape_fill()
+        self.cancel_inpaint_polygon()
         if self._text_creation_cursor_active:
             self._clear_text_creation_cursor()
         if self.creating_textblock:
@@ -1924,6 +2066,7 @@ class Canvas(QGraphicsScene):
         self.reset_brush_line()
         self.text_move_session.cancel()
         self.cancel_shape_fill()
+        self.cancel_inpaint_polygon()
         self.cancel_path_reorder()
         stack = self.get_active_undostack()
         if stack is not None and stack.canRedo():
@@ -1938,6 +2081,7 @@ class Canvas(QGraphicsScene):
         self.reset_brush_line()
         self.text_move_session.cancel()
         self.cancel_shape_fill()
+        self.cancel_inpaint_polygon()
         self.cancel_path_reorder()
         stack = self.get_active_undostack()
         if stack is not None and stack.canUndo():

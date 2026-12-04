@@ -20,6 +20,7 @@ from ballontranslator.utils.text_effects import (
     primary_stroke,
     with_non_stroke_effects,
     with_primary_stroke,
+    without_primary_stroke,
 )
 from ballontranslator.utils import shared
 from ballontranslator.utils.message import create_error_dialog, create_info_dialog
@@ -386,6 +387,8 @@ class MainWindow(mainwindow_cls):
         self.mtSubWidget.hide()
 
         SW.st_manager = self.st_manager = SceneTextManager(self.app, self, self.canvas, self.textPanel)
+        self.titleBar.ocrPreviewAction.toggled.connect(self.st_manager.set_ocr_preview)
+        self.st_manager.ocr_preview_changed.connect(self.titleBar.ocrPreviewAction.setChecked)
         self.st_manager.new_textblk.connect(self.canvas.search_widget.on_new_textblk)
         self.canvas.search_widget.pairwidget_list = self.st_manager.pairwidget_list
         self.canvas.search_widget.textblk_item_list = self.st_manager.textblk_item_list
@@ -1599,6 +1602,8 @@ class MainWindow(mainwindow_cls):
         edit.setTextCursor(cursor)
 
     def shortcutEscape(self) -> None:
+        if self.canvas.cancel_inpaint_polygon():
+            return
         if self.canvas.cancel_shape_fill():
             return
         if self.canvas.reset_brush_line():
@@ -2052,20 +2057,19 @@ class MainWindow(mainwindow_cls):
                         blk.font_size = blk._detected_font_size
                     if override_fnt_stroke:
                         global_stroke = primary_stroke(gf.text_effects)
-                        width = (
-                            global_stroke.width
-                            if global_stroke is not None
-                            else 0.0
-                        )
-                        blk.fontformat.text_effects = with_primary_stroke(
-                            blk.fontformat.text_effects,
-                            width=width,
-                        )
+                        if global_stroke is None:
+                            blk.fontformat.text_effects = without_primary_stroke(
+                                blk.fontformat.text_effects
+                            )
+                        else:
+                            blk.fontformat.text_effects = with_primary_stroke(
+                                blk.fontformat.text_effects, width=global_stroke.width,
+                            )
                     elif enable_ocr:
                         blk.recalulate_stroke_width()
                     if override_fnt_color:
                         blk.set_font_colors(fg_colors=gf.frgb)
-                    if override_fnt_scolor:
+                    if override_fnt_scolor and primary_stroke(blk.fontformat.text_effects) is not None:
                         global_stroke = primary_stroke(gf.text_effects)
                         paint = (
                             SolidPaint(effect_paint_fallback_color(

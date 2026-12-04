@@ -185,6 +185,36 @@ class FontFamilyResolutionTests(unittest.TestCase):
                 combo.close()
                 combo.deleteLater()
 
+    def test_typed_canonical_name_enter_accepts_without_highlight(self) -> None:
+        from ballontranslator.ui.text_engine.formatting.panel import FontFamilyComboBox
+
+        entries = [
+            FontEntry('Stored Sans', 'Alpha Sans', 'DejaVu Sans', 'custom'),
+            FontEntry('Stored Serif', 'Beta Serif', 'DejaVu Serif', 'custom'),
+        ]
+        with patch.object(shared, 'FONT_REGISTRY', FontRegistry(custom_entries=entries)):
+            combo = FontFamilyComboBox()
+            try:
+                combo.update_font_entries(entries)
+                combo.set_current_family('Stored Sans')
+                combo.show()
+                combo.setFocus()
+                self.app.processEvents()
+                changes = Mock()
+                combo.param_changed.connect(changes)
+                for query in ('Beta Serif', 'Stored Sans', 'Beta Serif'):
+                    changes.reset_mock()
+                    combo.lineEdit().selectAll()
+                    QTest.keyClicks(combo.lineEdit(), query)
+                    QTest.keyClick(combo.lineEdit(), Qt.Key.Key_Return)
+                    self.app.processEvents()
+                    expected = 'Stored Sans' if query == 'Stored Sans' else 'Stored Serif'
+                    changes.assert_called_once_with('font_family', expected)
+                    self.assertEqual(combo.current_storage_family(), expected)
+            finally:
+                combo.close()
+                combo.deleteLater()
+
     def test_picker_refresh_preserves_committed_family_during_search(self) -> None:
         from ballontranslator.ui.text_engine.formatting.panel import FontFamilyComboBox
 

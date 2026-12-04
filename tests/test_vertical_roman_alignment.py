@@ -1464,43 +1464,32 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
             for spacing in (1.1, 1.5, 2.0):
                 with self.subTest(spacing=spacing):
                     item = self._make_item('木。木', True, spacing)
-                    cells = [
-                        self._ink_and_cell(item, position)[1]
+                    centers = [
+                        self._ink_and_cell(item, position)[0].center().y()
                         for position in range(3)
                     ]
-                    reference = self._make_item('木。木', True, 1.0)
-                    reference_cells = [
-                        self._ink_and_cell(reference, position)[1]
-                        for position in range(3)
-                    ]
-                    tracking = cells[0].height() - reference_cells[0].height()
-                    self.assertGreater(tracking, 0)
                     self.assertAlmostEqual(
-                        cells[1].height() - reference_cells[1].height(),
-                        tracking,
-                        delta=0.02,
+                        centers[1],
+                        (centers[0] + centers[2]) / 2,
+                        delta=1.0,
                     )
         finally:
             C.pcfg.compact_vertical_punctuation_spacing = original
 
-    def test_punctuation_placement_distinguishes_ideographic_stops(self):
+    def test_standard_punctuation_is_centered_and_chinese_is_upper_right(self):
         for char in PUNSET_PAUSEORSTOP:
             with self.subTest(char=char, mode='standard'):
                 standard = self._make_item(char, True)
                 ink, cell = self._ink_and_cell(standard, 0)
-                if char in '、。，．':
-                    self.assertAlmostEqual(ink.right(), cell.right(), delta=1.0)
-                    self.assertAlmostEqual(ink.top(), cell.top(), delta=1.0)
+                self.assertAlmostEqual(
+                    ink.center().x(), cell.center().x(), delta=1.0
+                )
+                if char in PUNSET_JAPANESE_SIDEWAYS:
+                    self.assertFalse(self._orientation(standard, 0).isIdentity())
                 else:
                     self.assertAlmostEqual(
-                        ink.center().x(), cell.center().x(), delta=1.0
+                        ink.center().y(), cell.center().y(), delta=1.0
                     )
-                    if char in PUNSET_JAPANESE_SIDEWAYS:
-                        self.assertFalse(self._orientation(standard, 0).isIdentity())
-                    else:
-                        self.assertAlmostEqual(
-                            ink.center().y(), cell.center().y(), delta=1.0
-                        )
             with self.subTest(char=char, mode='chinese'):
                 chinese = self._make_item(char, False)
                 ink, cell = self._ink_and_cell(chinese, 0)
@@ -1541,15 +1530,18 @@ class VerticalRomanAlignmentTest(unittest.TestCase):
                             record = item.layout._line_record(block, line.lineNumber())
                             # Ruby margins belong to the annotation, not the
                             # base character frame's punctuation anchor.
-                            base_right = (
-                                line.x() + record['left_margin'] + record['base_width']
-                            )
-                            self.assertAlmostEqual(
-                                ink.right(), base_right, delta=1.0
-                            )
-                            self.assertAlmostEqual(
-                                ink.top(), cell.top(), delta=1.0
-                            )
+                            base_left = line.x() + record['left_margin']
+                            if standard:
+                                self.assertAlmostEqual(
+                                    ink.center().x(), base_left + record['base_width'] / 2,
+                                    delta=1.0,
+                                )
+                                self.assertGreater(ink.top(), cell.top())
+                            else:
+                                self.assertAlmostEqual(
+                                    ink.right(), base_left + record['base_width'], delta=1.0,
+                                )
+                                self.assertAlmostEqual(ink.top(), cell.top(), delta=1.0)
                             self.assertTrue(item.contains(ink.center()))
                         block = document.firstBlock()
                         combined = block.layout().lineForTextPosition(2)

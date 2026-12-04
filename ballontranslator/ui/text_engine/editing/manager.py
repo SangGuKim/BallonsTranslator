@@ -4,7 +4,7 @@ from typing import List, Optional, Sequence, Union, Tuple
 import numpy as np
 import copy
 
-from qtpy.QtWidgets import QApplication, QWidget
+from qtpy.QtWidgets import QApplication, QWidget, QGraphicsPixmapItem
 from qtpy.QtCore import QObject, QRectF, Qt, Signal, QPointF
 from qtpy.QtGui import QKeyEvent, QTextCursor, QFontMetricsF, QFont, QTextCharFormat, QClipboard
 try:
@@ -16,6 +16,8 @@ from ..item import TextBlkItem, TextBlock
 from ..pipeline_formatting import preserve_source_font_size
 from ..bubble_layout import fit_text_in_shape
 from ..rendering.indexing import _grapheme_ranges, _utf16_slice
+from ..ocr_preview import render_ocr_preview, source_serif_family
+from ..shape_control import CONTROL_ITEM_DATA_KEY
 from ...canvas import Canvas
 from .widgets import TransTextEdit, SourceTextEdit, TransPairWidget, TextEditListScrollArea, QVBoxLayout, Widget
 from ballontranslator.utils.fontformat import FontFormat
@@ -368,6 +370,7 @@ class TextPanel(Widget):
 
 class SceneTextManager(QObject):
     new_textblk = Signal(int)
+    ocr_preview_changed = Signal(bool)
     def __init__(self, 
                  app: QApplication,
                  mainwindow: QWidget,
@@ -422,6 +425,74 @@ class SceneTextManager(QObject):
         self.hovering_transwidget : TransTextEdit = None
 
         self._text_move_snapshot = {}
+        self.ocr_preview_enabled = False
+        self._ocr_preview_family = ''
+        self._ocr_previews: dict[TextBlkItem, QGraphicsPixmapItem] = {}
+
+    def set_ocr_preview(self, enabled: bool) -> None:
+        """Switch view-only OCR overlays without changing project or undo state."""
+        enabled = bool(enabled)
+        if enabled == self.ocr_preview_enabled:
+            return
+        if enabled:
+            self._ocr_preview_family = source_serif_family(pcfg.module.translate_source)
+            self.formatpanel.resolve_text_transform_edits_for_save()
+            editing = self.editingTextItem()
+            if editing is not None and editing.isEditing():
+                editing.endEdit(keep_focus=False)
+        self.ocr_preview_enabled = enabled
+        for item in self.textblk_item_list:
+            self._remove_ocr_preview(item)
+            if enabled:
+                self._refresh_ocr_preview(item)
+        self.ocr_preview_changed.emit(enabled)
+
+    def _remove_ocr_preview(self, item: TextBlkItem) -> None:
+        preview = self._ocr_previews.pop(item, None)
+        if preview is not None:
+            if preview.scene() is not None:
+                preview.scene().removeItem(preview)
+            preview.setParentItem(None)
+        item.ocr_preview_active = False
+        item.update()
+
+    def _refresh_ocr_preview(self, item: TextBlkItem) -> None:
+        if not self.ocr_preview_enabled:
+            return
+        text = self.pairwidget_list[item.idx].e_source.toPlainText()
+        pixmap, position = render_ocr_preview(
+            item, text, self._ocr_preview_family, item.get_fontformat().font_size,
+        )
+        preview = self._ocr_previews.get(item)
+        if preview is None:
+            preview = QGraphicsPixmapItem(self.canvas.textLayer)
+            preview.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+            preview.setAcceptHoverEvents(False)
+            # Canvas already excludes control overlays from hit tests and exports.
+            preview.setData(CONTROL_ITEM_DATA_KEY, True)
+            self._ocr_previews[item] = preview
+        preview.setPixmap(pixmap)
+        preview.setPos(position)
+        preview.setData(0, position - item.pos())
+        preview.setZValue(item.zValue() + 0.1)
+        item.ocr_preview_active = True
+        item.update()
+
+    def _on_ocr_position_changed(self) -> None:
+        item = self.sender()
+        preview = self._ocr_previews.get(item)
+        if preview is not None:
+            preview.setPos(item.pos() + preview.data(0))
+
+    def _on_ocr_source_changed(self) -> None:
+        if self.ocr_preview_enabled:
+            editor = self.sender()
+            self._refresh_ocr_preview(self.textblk_item_list[editor.idx])
+
+    def _on_ocr_geometry_changed(self) -> None:
+        item = self.sender()
+        if self.ocr_preview_enabled and item in self._ocr_previews:
+            self._refresh_ocr_preview(item)
 
     def refresh_vertical_layouts(self, _enabled: bool) -> None:
         """Refresh current vertical items after a global layout change."""
@@ -513,6 +584,7 @@ class SceneTextManager(QObject):
         self.hovering_transwidget = None
         self.txtblkShapeControl.setBlkItem(None)
         for blkitem in self.textblk_item_list:
+            self._remove_ocr_preview(blkitem)
             blkitem.geometry_controller.release_render_resources()
             self.canvas.removeItem(blkitem)
         self.textblk_item_list.clear()
@@ -591,12 +663,17 @@ class SceneTextManager(QObject):
         pair_widget.pw_drop.connect(self.textEditList.on_pw_dropped)
         pair_widget.idx_edited.connect(self.textEditList.on_idx_edited)
 
+        pair_widget.e_source.text_changed.connect(self._on_ocr_source_changed)
+        if self.ocr_preview_enabled:
+            self._refresh_ocr_preview(blk_item)
         self.new_textblk.emit(blk_item.idx)
         return blk_item
 
     def addTextBlkItem(self, textblk_item: TextBlkItem) -> TextBlkItem:
         self.textblk_item_list.append(textblk_item)
         self.canvas.attach_text_item(textblk_item)
+        textblk_item.scene_position_changed.connect(self._on_ocr_position_changed)
+        textblk_item.visual_geometry_changed.connect(self._on_ocr_geometry_changed)
         textblk_item.begin_edit.connect(self.onTextBlkItemBeginEdit)
         textblk_item.end_edit.connect(self.onTextBlkItemEndEdit)
         textblk_item.hover_enter.connect(self.onTextBlkItemHoverEnter)
@@ -621,6 +698,7 @@ class SceneTextManager(QObject):
         for blkitem, p_widget in zip(blkitem_list, p_widget_list):
             if blkitem.isSelected():
                 selection_changed = True
+            self._remove_ocr_preview(blkitem)
             self.canvas.removeItem(blkitem) # removeItem itself will block incanvas_selection_changed
             self.textblk_item_list.remove(blkitem)
             self.pairwidget_list.remove(p_widget)
@@ -638,6 +716,8 @@ class SceneTextManager(QObject):
             self.canvas.attach_text_item(blkitem)
             self.pairwidget_list.insert(p_widget.idx, p_widget)
             self.textEditList.insertPairWidget(p_widget, p_widget.idx)
+            if self.ocr_preview_enabled:
+                self._refresh_ocr_preview(blkitem)
             if self.txtblkShapeControl.blk_item is not None and blkitem.isSelected():
                 blkitem.setSelected(False)
         self.updateTextBlkItemIdx()
@@ -661,6 +741,7 @@ class SceneTextManager(QObject):
             self.formatpanel.sync_inline_format(item.get_fontformat())
 
     def onTextBlkItemBeginEdit(self, blk_id: int) -> None:
+        self.set_ocr_preview(False)
         blk_item = self.textblk_item_list[blk_id]
         self.txtblkShapeControl.setBlkItem(blk_item)
         self.canvas.editing_textblkitem = blk_item
@@ -874,7 +955,6 @@ class SceneTextManager(QObject):
             self.formatpanel.set_textblk_item(
                 multi_select=bool(textitems), primary_item=primary_item
             )
-
     def on_projective_scale_requested(self, item: TextBlkItem) -> None:
         session = self.formatpanel.text_transform_session
         if len(session.items) != 1 or session.items[0] is not item:
@@ -1140,6 +1220,8 @@ class SceneTextManager(QObject):
             self.canvas.push_undo_command(command)
 
     def on_transwidget_focus_in(self, idx: int) -> None:
+        if isinstance(self.sender(), TransTextEdit):
+            self.set_ocr_preview(False)
         self.canvas.cancel_path_reorder()
         if self.is_editting():
             textitm = self.editingTextItem()

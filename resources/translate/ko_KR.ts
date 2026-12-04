@@ -1372,7 +1372,15 @@ Delete 키를 누르면 선택한 앵커가 삭제됩니다. Esc 키를 누르�
 <context>
     <name>FontFormatPanel</name>
     <message>
-        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="872"/>
+        <source>Font size</source>
+        <translation>글꼴 크기</translation>
+    </message>
+    <message>
+        <source>Size of the primary text item. + indicates multiple selected items or mixed text sizes. Enter a size to apply it to all; arrows and dragging scale sizes proportionally.</source>
+        <translation>대표 텍스트 항목의 크기입니다. +는 여러 항목이 선택되었거나 글자 크기가 섞여 있음을 나타냅니다. 크기를 입력하면 모두 같은 크기로 적용하고, 화살표와 드래그는 기존 크기 비율을 유지하여 조절합니다.</translation>
+    </message>
+    <message>
+        <location filename="../../ballontranslator/ui/text_engine/formatting/panel.py" line="879"/>
         <source>Font Family</source>
         <translation>글꼴 패밀리</translation>
     </message>
@@ -2337,6 +2345,14 @@ Drag anchors and handles; double-click the curve to add an anchor.</source>
 </context>
 <context>
     <name>InpaintPanel</name>
+    <message>
+        <source>Polygon</source>
+        <translation>폴리곤</translation>
+    </message>
+    <message>
+        <source>Polygon: click vertices, then press Enter or click near the start to close. Ctrl-click ignores snapping. Right-click vertices to restore the original image. Esc or the opposite button cancels.</source>
+        <translation>폴리곤: 꼭짓점을 클릭한 뒤 Enter 또는 시작점 클릭으로 닫습니다. Ctrl+클릭은 스냅을 무시합니다. 오른쪽 클릭으로 꼭짓점을 지정하면 영역 안을 원본으로 복원합니다. Esc 또는 반대쪽 버튼으로 작성을 취소합니다.</translation>
+    </message>
     <message>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="298"/>
         <source>Thickness</source>
@@ -6765,6 +6781,14 @@ Then restart Photoshop. Explorer will now open the source file and destination l
 </context>
 <context>
     <name>TitleBar</name>
+    <message>
+        <source>OCR Source Preview</source>
+        <translation>OCR 원문 검수 보기</translation>
+    </message>
+    <message>
+        <source>Temporarily show OCR text with its detected writing direction and a source-language serif font.</source>
+        <translation>OCR 원문을 감지된 쓰기 방향과 원어의 Serif 폰트로 임시 표시합니다.</translation>
+    </message>
     <message>
         <location filename="../../ballontranslator/ui/mainwindowbars.py" line="306"/>
         <source>Edit</source>

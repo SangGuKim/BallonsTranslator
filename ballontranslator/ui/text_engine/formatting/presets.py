@@ -102,7 +102,7 @@ class TextStyleLabel(Widget):
 
         self.setToolTip(
             self.tr('Click to set as Global format. Double click to edit name. Drag to reorder.')
-            + '\n' + self.tr('On the text canvas, 1-9 and 0 activate and apply the first 10 styles.')
+            + '\n' + self.tr('On the text canvas, Alt+1-9 and Alt+0 activate and apply the first 10 styles.')
         )
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 

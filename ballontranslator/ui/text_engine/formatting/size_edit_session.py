@@ -168,7 +168,8 @@ class FontSizeEditSession(QObject):
         self.start_text = self.box.getFontSize()
         item = self.host.textblk_item
         self.items = [item] if item is not None else list(SW.canvas.selected_text_items())
-        source_format = self.items[0].get_fontformat() if self.items else self.host.global_format
+        primary = SW.canvas.primary_selected_text_item(self.items) if self.items else None
+        source_format = primary.get_fontformat() if primary is not None else self.host.global_format
         self.start_size = source_format.font_size
         self.value = self.start_size
         self.before = [item.geometry_controller.canonical() for item in self.items]
@@ -184,7 +185,7 @@ class FontSizeEditSession(QObject):
         self.value = min(1000.0, max(1.0, self.start_size * 2 ** exponent))
         self.ratio = self.value / self.start_size
         self._display(self.value)
-        if self.selection is not None:
+        if self.selection is not None or any(item.ocr_preview_active for item in self.items):
             return
         ratio = self.ratio
         for item, state in zip(self.items, self.before):
@@ -210,6 +211,8 @@ class FontSizeEditSession(QObject):
             return
         if selection is not None:
             items[0].setTextCursor(selection)
+            self.box.param_changed.emit('font_size', value)
+        elif items and any(item.ocr_preview_active for item in items):
             self.box.param_changed.emit('font_size', value)
         elif items:
             SW.canvas.push_undo_command(ResizeTextItemsCommand(items, ratio, self))
@@ -239,9 +242,9 @@ class FontSizeEditSession(QObject):
             )
         else:
             items = SW.canvas.selected_text_items()
-            if items:
-                self.host.global_format.font_size = items[0].get_fontformat().font_size
+            primary = SW.canvas.primary_selected_text_item(items) if items else None
             self.host.sync_inline_format(
                 self.host.global_format,
-                bool(items) and any(item.isMultiFontSize() for item in items),
+                len(items) > 1 or any(item.isMultiFontSize() for item in items),
+                display_font_size=primary.get_fontformat().font_size if primary is not None else None,
             )

@@ -279,12 +279,14 @@ class TextItemGeometryController:
                 )
             return path
         path = QPainterPath()
+        # 거의 일치하는 사각형을 united()로 합치면 Qt의 경계 교차 계산이
+        # 내부를 구멍으로 만들 수 있다. 같은 방향의 두 사각형을 winding으로
+        # 채워 논리 상자와 잉크 돌출 영역의 합집합을 그대로 유지한다.
+        path.setFillRule(Qt.FillRule.WindingFill)
         # Effect padding is a paint/culling bound, never an input target.
         path.addRect(self.logical_rect())
         if not ink_bounds.isEmpty():
-            ink_path = QPainterPath()
-            ink_path.addRect(ink_bounds)
-            path = path.united(ink_path)
+            path.addRect(ink_bounds)
         return path
 
     def contains(self, point: QPointF) -> bool:

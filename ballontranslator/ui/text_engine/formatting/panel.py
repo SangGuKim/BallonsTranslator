@@ -538,7 +538,7 @@ class FontSizeBox(QFrame):
         size_text = self.getFontSize()
         multi_size = size_text.endswith('+')
         size = float(size_text[:-1] if multi_size else size_text)
-        new_size = int(round(size * ratio))
+        new_size = round(size * ratio, 1) if multi_size else int(round(size * ratio))
         if new_size == size:
             new_size += 1 if ratio > 1 else -1
         new_size = min(1000, max(1, new_size))
@@ -687,6 +687,11 @@ class FontFamilyComboBox(QComboBox):
         self.setLineEdit(lineedit)
         # Let QComboBox accept a matching row before our typed-text fallback.
         lineedit.editingFinished.connect(self.apply_fontfamily)
+        # Completion activation runs first; only an unaccepted typed draft
+        # needs the Enter fallback, preventing duplicate formatting actions.
+        lineedit.returnPressed.connect(
+            self._accept_typed_family, Qt.ConnectionType.QueuedConnection,
+        )
         self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         lineedit.textEdited.connect(self.on_fontfamily_edited)
         completer = self.completer()
@@ -704,6 +709,7 @@ class FontFamilyComboBox(QComboBox):
         popup.setMouseTracking(True)
         # Measuring every completion row would eagerly resolve native fonts.
         popup.setUniformItemSizes(True)
+        self._typed_family_dirty = False
         self._last_valid_family = ''
         self._visible_entry_ids: set[int] = set()
 
@@ -715,6 +721,11 @@ class FontFamilyComboBox(QComboBox):
             font.setPixelSize(font.pixelSize() + 5)
         return font
         
+    def _accept_typed_family(self) -> None:
+        if self._typed_family_dirty:
+            self.completer().popup().hide()
+            self.apply_fontfamily(0)
+
     def apply_fontfamily(self, selected_index: int = -1) -> None:
         # A popup owns acceptance until activated; editingFinished can arrive
         # first while Qt is copying the highlighted row into the editor.
@@ -723,10 +734,12 @@ class FontFamilyComboBox(QComboBox):
         ):
             return
         ffamily = self.current_storage_family()
+        typed = self._typed_family_dirty
+        self._typed_family_dirty = False
         if ffamily:
             # Explicit selection also applies an unchanged family to mixed
             # text selections. A later editingFinished must not apply it twice.
-            changed = selected_index >= 0 or ffamily != self._last_valid_family
+            changed = selected_index >= 0 or typed or ffamily != self._last_valid_family
             self._last_valid_family = ffamily
             if self._family_filter.filterRegularExpression().pattern():
                 with QSignalBlocker(self):
@@ -738,6 +751,7 @@ class FontFamilyComboBox(QComboBox):
                 self.set_current_family(self._last_valid_family)
 
     def on_fontfamily_edited(self, text: str) -> None:
+        self._typed_family_dirty = True
         cursor_position = self.lineedit.cursorPosition()
         # Filtering may move the combo's current index. That is a search,
         # not a font selection, and must not replace the user's query.
@@ -775,6 +789,7 @@ class FontFamilyComboBox(QComboBox):
             self.completer().popup().hide()
             self.hidePopup()
             self._family_filter.setFilterRegularExpression('')
+        self._typed_family_dirty = False
         self._last_valid_family = family or ''
         if not family:
             self.setCurrentText('')
@@ -1229,12 +1244,17 @@ class FontFormatPanel(Widget):
 
     def _sync_weight_options(self, font_format: FontFormat) -> None:
         weight = coerce_font_weight(int(font_format.font_weight))
-        entry = self.familybox.current_entry()
+        # The editor may still contain a search or the previous family while
+        # selection/undo updates arrive. Weight choices follow applied state.
+        entry = self.familybox.entry_for_family(
+            font_format.font_family, int(weight),
+        )
         if entry is None:
-            entry = self.familybox.entry_for_family(
-                font_format.font_family,
-                int(weight),
-            )
+            current = self.familybox.current_entry()
+            if current is not None and font_format.font_family in {
+                current.canonical_family, current.qt_family, *current.aliases,
+            }:
+                entry = current
         weights = entry.weights if entry is not None else ()
         self.fontWeightBox.update_weights(weights, weight)
 
@@ -1432,15 +1452,25 @@ class FontFormatPanel(Widget):
         multi_size: bool = False,
         *,
         preserve_focused_editors: bool = True,
+        display_font_size: float | None = None,
     ) -> None:
         C.active_format = font_format
-        font_size = round(font_format.font_size, 1)
+        font_size = round(
+            font_format.font_size if display_font_size is None else display_font_size, 1,
+        )
         if int(font_size) == font_size:
             font_size = str(int(font_size))
         else:
             font_size = f'{font_size:.1f}'
         if multi_size:
             font_size += "+"
+        self.fontsizebox.fcombobox.setToolTip(
+            self.tr(
+                'Size of the primary text item. + indicates multiple selected '
+                'items or mixed text sizes. Enter a size to apply it to all; '
+                'arrows and dragging scale sizes proportionally.'
+            ) if multi_size else self.tr('Font size')
+        )
 
         if not preserve_focused_editors or not self.familybox.hasFocus():
             with QSignalBlocker(self.familybox):
@@ -1451,8 +1481,7 @@ class FontFormatPanel(Widget):
                  or not self.fontsizebox.fcombobox.hasFocus())
         ):
             self.fontsizebox.fcombobox.set_committed_text(font_size)
-        if not preserve_focused_editors or not self.fontWeightBox.hasFocus():
-            self._sync_weight_options(font_format)
+        self._sync_weight_options(font_format)
         foreground = tuple(font_format.foreground_color())
         if (
             (not preserve_focused_editors or not self.focusOnColorDialog)
@@ -1520,11 +1549,13 @@ class FontFormatPanel(Widget):
         *,
         update_transform_panel: bool = True,
         update_effect_panel: bool = True,
+        display_font_size: float | None = None,
     ) -> None:
         self.sync_inline_format(
             font_format,
             multi_size,
             preserve_focused_editors=False,
+            display_font_size=display_font_size,
         )
         self.sync_alignment_controls(font_format)
         self.romanAlignmentChecker.setChecked(
@@ -1660,6 +1691,10 @@ class FontFormatPanel(Widget):
                     multi_select,
                     update_transform_panel=not transform_items,
                     update_effect_panel=not transform_items,
+                    display_font_size=(
+                        primary_item.get_fontformat().font_size
+                        if multi_select and primary_item is not None else None
+                    ),
                 )
                 self.set_globalfmt_title()
             if transform_items and not preserve_local_owner:

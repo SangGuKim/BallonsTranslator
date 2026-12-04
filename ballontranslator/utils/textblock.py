@@ -26,6 +26,7 @@ from .text_effects import (
     coerce_text_effect_stack,
     primary_stroke,
     with_primary_stroke,
+    without_primary_stroke,
 )
 from .text_alpha_mask import TextAlphaMask, load_text_alpha_mask
 from .bubble_shape import BubbleShape, load_bubble_shape
@@ -738,15 +739,26 @@ class TextBlock:
         else:
             self.alignment = TextAlignment.Center
 
-    def recalulate_stroke_width(self, color_diff_tol = 15, stroke_width: float = 0.2):
+    def recalulate_stroke_width(
+        self, color_diff_tol: float = 15, stroke_width: float = 0.2,
+    ) -> None:
+        """Keep an automatic Stroke only when detected colors require one.
+
+        >>> block = TextBlock()
+        >>> block.recalulate_stroke_width()
+        >>> block.fontformat.text_effects.effects
+        ()
+        """
         stack = self.fontformat.text_effects
-        if color_difference(*self.get_font_colors()) < color_diff_tol:
-            width = 0.0
+        # Without a Stroke there is no detected background paint to compare.
+        # Treating its default black compatibility view as OCR data invents an
+        # outline on a later pass, especially for white foreground text.
+        if primary_stroke(stack) is None:
+            return
+        if color_difference(*self.get_font_colors()) < color_diff_tol or stroke_width == 0:
+            self.fontformat.text_effects = without_primary_stroke(stack)
         else:
-            width = stroke_width
-        self.fontformat.text_effects = with_primary_stroke(
-            stack, width=width
-        )
+            self.fontformat.text_effects = with_primary_stroke(stack, width=stroke_width)
 
     def adjust_pos(self, dx: int, dy: int):
         self.xyxy[0] += dx

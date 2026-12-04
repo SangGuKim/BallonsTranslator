@@ -7,6 +7,7 @@ from math import ceil, sqrt
 from statistics import median
 from typing import Dict, List, Optional, Sequence, Tuple
 
+import cv2
 import numpy as np
 
 from qtpy import QT6
@@ -440,30 +441,35 @@ def recalculate_existing_font_size(
     """Rebase size on original scan geometry using the block's current font.
 
     Return a staged copy; retain source text, translation and layout geometry.
+    Manual boxes and split copies disjoint from their retained detector lines
+    use row/column measurements inside the current box.
     Local rich-text formatting, active effects and transforms retain authored
     sizing. Uniform rich text is cleared only after successful measurement.
 
     >>> recalculate_existing_font_size(None, TextBlock(), ModuleConfig()) is None
     True
     """
-    from ballontranslator.utils.font_size_estimation import estimate_source_ink_size
+    from ballontranslator.utils.font_size_estimation import (
+        estimate_manual_block_ink_size, estimate_source_ink_size,
+    )
 
     # 효과·변형은 사용자가 이미 맞춘 시각적 크기를 보존한다.
     if (not block.fontformat.text_effects.is_neutral()
             or not block.fontformat.text_transform.is_neutral()
             or _has_local_rich_text_formatting(block)):
         return None
-    if image is None or not block.det_model or not block.lines or not block.translation.strip():
+    if image is None or not block.translation.strip() or (block.det_model and not block.lines):
         return None
     work = copy(block)
-    lines = np.asarray(work.lines, dtype=np.float32)
-    if lines.ndim != 3 or lines.shape[1:] != (4, 2) or not np.isfinite(lines).all():
-        return None
-    if work.src_is_vertical is None:
-        work.src_is_vertical = bool(
-            np.linalg.norm(lines[:, 3] - lines[:, 0], axis=1).sum()
-            > np.linalg.norm(lines[:, 1] - lines[:, 0], axis=1).sum()
-        )
+    if block.det_model:
+        lines = np.asarray(work.lines, dtype=np.float32)
+        if lines.ndim != 3 or lines.shape[1:] != (4, 2) or not np.isfinite(lines).all():
+            return None
+        if work.src_is_vertical is None:
+            work.src_is_vertical = bool(
+                np.linalg.norm(lines[:, 3] - lines[:, 0], axis=1).sum()
+                > np.linalg.norm(lines[:, 1] - lines[:, 0], axis=1).sum()
+            )
     # 이전 폰트 크기나 줄 폭 평균을 재사용하지 않고 원문 잉크를 바로 측정한다.
     params = settings.textdetector_params.get(block.det_model) or {}
     extent = params.get('calibrate_character_extent', True)
@@ -472,11 +478,30 @@ def recalculate_existing_font_size(
     square = params.get('square_character_area', True)
     if isinstance(square, dict):
         square = square.get('value', True)
-    measured = estimate_source_ink_size(
-        image, work, character_extent=bool(extent), area_metric=bool(extent),
-        square_metric=bool(square),
-        measurement_rect=tuple(block.bounding_rect()) if restrict_to_box else None,
-    )
+    use_box_measurement = not block.det_model
+    if block.det_model and restrict_to_box:
+        rect = np.asarray(block.bounding_rect(), dtype=np.float32)
+        if rect.shape != (4,) or not np.isfinite(rect).all() or np.any(rect[2:] <= 0):
+            return None
+        x, y, width, height = rect
+        box = np.asarray([[x, y], [x + width, y], [x + width, y + height],
+                          [x, y + height]], dtype=np.float32)
+        # 복사·분할한 박스가 예전 검출 줄과 완전히 떨어졌으면, 현재 박스
+        # 내부의 측정용 줄만 새로 찾는다. 검출기나 저장 좌표는 바꾸지 않는다.
+        use_box_measurement = not any(
+            cv2.intersectConvexConvex(line, box)[0] > 0 for line in lines
+        )
+    if not use_box_measurement:
+        measured = estimate_source_ink_size(
+            image, work, character_extent=bool(extent), area_metric=bool(extent),
+            square_metric=bool(square),
+            measurement_rect=tuple(block.bounding_rect()) if restrict_to_box else None,
+        )
+    else:
+        measured = estimate_manual_block_ink_size(
+            image, work, character_extent=bool(extent), area_metric=bool(extent),
+            square_metric=bool(square),
+        )
     if measured is None:
         return None
     multiplier = params.get('font size multiplier', 1.0)

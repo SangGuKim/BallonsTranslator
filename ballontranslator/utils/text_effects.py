@@ -1428,6 +1428,20 @@ def ensure_primary_stroke(stack: TextEffectStack) -> TextEffectStack:
     return replace(stack, effects=tuple(effects))
 
 
+def without_primary_stroke(stack: TextEffectStack) -> TextEffectStack:
+    """Remove only the pipeline-owned primary Stroke, preserving siblings.
+
+    >>> without_primary_stroke(TextEffectStack()).effects
+    ()
+    """
+    stroke = primary_stroke(stack)
+    if stroke is None:
+        return stack
+    effects = list(stack.effects)
+    effects.remove(stroke)
+    return replace(stack, effects=tuple(effects))
+
+
 def with_primary_stroke(
     stack: TextEffectStack, **parameters: object
 ) -> TextEffectStack:

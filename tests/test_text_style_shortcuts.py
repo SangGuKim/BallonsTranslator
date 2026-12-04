@@ -76,13 +76,13 @@ class TextStyleShortcutTests(unittest.TestCase):
         self.app.processEvents()
         config.text_styles[:] = self.original_styles
 
-    def test_digits_activate_and_apply_styles_with_undo(self) -> None:
+    def test_alt_digits_activate_and_apply_styles_with_undo(self) -> None:
         self.items[1].setSelected(True)
         self.manager._update_selection_panels(self.items)
         for index, digit in enumerate('1234567890'):
             with self.subTest(digit=digit):
                 previous = [item.fontformat.font_size for item in self.items]
-                QTest.keyClicks(self.canvas.gv.viewport(), digit)
+                QTest.keyClicks(self.canvas.gv.viewport(), digit, Qt.KeyboardModifier.AltModifier)
                 style = config.text_styles[index]
                 self.assertIs(self.styles.active_text_style_label.fontfmt, style)
                 self.assertTrue(self.styles.active_text_style_label.active)
@@ -101,47 +101,47 @@ class TextStyleShortcutTests(unittest.TestCase):
                     [item.fontformat.font_size for item in self.items],
                     [style.font_size] * 2,
                 )
-        QTest.keyClicks(self.canvas.gv.viewport(), '0')
+        QTest.keyClicks(self.canvas.gv.viewport(), '0', Qt.KeyboardModifier.AltModifier)
         self.assertIs(self.styles.active_text_style_label.fontfmt, config.text_styles[9])
         self.assertTrue(self.styles.active_text_style_label.active)
 
     def test_repeated_style_applies_to_new_selection(self) -> None:
-        QTest.keyClicks(self.canvas.gv.viewport(), '1')
+        QTest.keyClicks(self.canvas.gv.viewport(), '1', Qt.KeyboardModifier.AltModifier)
         self.assertEqual(self.items[0].fontformat.font_size, 24)
         self.assertEqual(self.items[1].fontformat.font_size, 16)
         self.canvas.clearSelection()
         self.items[1].setSelected(True)
         self.manager._update_selection_panels([self.items[1]])
-        QTest.keyClick(self.canvas.gv.viewport(), Qt.Key.Key_1, Qt.KeyboardModifier.KeypadModifier)
+        QTest.keyClick(self.canvas.gv.viewport(), Qt.Key.Key_1, Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.KeypadModifier)
         self.assertEqual(self.items[1].fontformat.font_size, 24)
         self.assertTrue(self.styles.active_text_style_label.active)
 
     def test_shortcuts_follow_reorder_removal_and_reload(self) -> None:
         with patch.object(presets, 'save_text_styles'):
             self.styles._moveStyleLabelToIndex(10, 0)
-            QTest.keyClicks(self.canvas.gv.viewport(), '1')
+            QTest.keyClicks(self.canvas.gv.viewport(), '1', Qt.KeyboardModifier.AltModifier)
             self.assertEqual(self.items[0].fontformat.font_size, 34)
             self.styles.removeStyleLabel(self.styles.active_text_style_label)
-            QTest.keyClicks(self.canvas.gv.viewport(), '1')
+            QTest.keyClicks(self.canvas.gv.viewport(), '1', Qt.KeyboardModifier.AltModifier)
             self.assertEqual(self.items[0].fontformat.font_size, 24)
             config.text_styles[:] = [FontFormat(_style_name='Reloaded', font_size=48)]
             self.styles.setStyles(config.text_styles)
-            QTest.keyClicks(self.canvas.gv.viewport(), '1')
+            QTest.keyClicks(self.canvas.gv.viewport(), '1', Qt.KeyboardModifier.AltModifier)
             active_label = self.styles.active_text_style_label
             self.assertEqual(self.items[0].fontformat.font_size, 48)
             command_count = self.canvas.text_undo_stack.count()
-            QTest.keyClicks(self.canvas.gv.viewport(), '234567890')
+            QTest.keyClicks(self.canvas.gv.viewport(), '234567890', Qt.KeyboardModifier.AltModifier)
             self.assertIs(self.styles.active_text_style_label, active_label)
             self.assertEqual(self.canvas.text_undo_stack.count(), command_count)
             self.styles.clearStyles()
-            QTest.keyClicks(self.canvas.gv.viewport(), '1234567890')
+            QTest.keyClicks(self.canvas.gv.viewport(), '1234567890', Qt.KeyboardModifier.AltModifier)
             self.assertIsNone(self.styles.active_text_style_label)
             self.assertEqual(self.canvas.text_undo_stack.count(), command_count)
 
     def test_no_selection_only_activates_global_style(self) -> None:
         self.canvas.clearSelection()
         self.manager._update_selection_panels([])
-        QTest.keyClicks(self.canvas.gv.viewport(), '0')
+        QTest.keyClicks(self.canvas.gv.viewport(), '0', Qt.KeyboardModifier.AltModifier)
         self.assertIs(self.styles.active_text_style_label.fontfmt, config.text_styles[9])
         self.assertEqual(self.panel.formatpanel.global_format.font_size, 33)
         self.assertEqual(self.canvas.text_undo_stack.count(), 0)
@@ -165,12 +165,14 @@ class TextStyleShortcutTests(unittest.TestCase):
     def test_modified_keys_and_drawing_mode_do_not_apply_styles(self) -> None:
         for modifier in (
             Qt.KeyboardModifier.ControlModifier,
-            Qt.KeyboardModifier.AltModifier,
             Qt.KeyboardModifier.ShiftModifier,
+            Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ControlModifier,
+            Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ShiftModifier,
             Qt.KeyboardModifier.MetaModifier,
         ):
             QTest.keyClick(self.canvas.gv.viewport(), Qt.Key.Key_1, modifier)
         self.canvas.editor_index = 0
+        QTest.keyClicks(self.canvas.gv.viewport(), '1234567890', Qt.KeyboardModifier.AltModifier)
         QTest.keyClicks(self.canvas.gv.viewport(), '1234567890')
         self.assertIsNone(self.styles.active_text_style_label)
         self.assertEqual(self.canvas.text_undo_stack.count(), 0)

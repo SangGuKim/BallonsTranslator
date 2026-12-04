@@ -113,6 +113,8 @@ class FontFace:
     aliases: Set[str] = field(default_factory=set)
     warnings: List[str] = field(default_factory=list)
 
+    variable_weights: tuple[int, ...] = ()
+
     @property
     def storage_family(self) -> str:
         return self.canonical_family
@@ -523,6 +525,40 @@ def _parse_os2_weight(data: bytes, sfnt_offset: int) -> Optional[int]:
     return None
 
 
+def _parse_variable_weights(data: bytes, sfnt_offset: int) -> tuple[int, ...]:
+    """Return supported picker weights from the OpenType weight axis.
+
+    >>> _parse_variable_weights(b'', 0)
+    ()
+    """
+    table = _table_offset(data, sfnt_offset, b'fvar')
+    if table is None:
+        return ()
+    offset, length = table
+    end = offset + length
+    if length < 16 or end > len(data):
+        return ()
+    axes_offset = _read_u16(data, offset + 4)
+    axis_count = _read_u16(data, offset + 8)
+    axis_size = _read_u16(data, offset + 10)
+    if axes_offset < 16 or axis_size < 20:
+        return ()
+    if offset + axes_offset + axis_count * axis_size > end:
+        return ()
+    for index in range(axis_count):
+        pos = offset + axes_offset + index * axis_size
+        if data[pos:pos + 4] != b'wght':
+            continue
+        minimum, default, maximum = struct.unpack_from('>iii', data, pos + 4)
+        if not 0 < minimum <= default <= maximum <= 1000 * 65536:
+            return ()
+        return tuple(
+            weight for weight in sorted(CANONICAL_FONT_WEIGHTS)
+            if minimum <= weight * 65536 <= maximum
+        )
+    return ()
+
+
 def _parse_name_table(data: bytes) -> List[Dict[str, Any]]:
     """Decode one SFNT name table, ignoring incomplete records.
 
@@ -597,7 +633,10 @@ def parse_font_name_data(data: bytes) -> List[Dict[str, Any]]:
             continue
 
         names = _parse_name_table(data[name_offset:name_offset + name_length])
-        faces.append({'face_index': face_index, 'names': names, 'os2_weight': os2_weight})
+        faces.append({
+            'face_index': face_index, 'names': names, 'os2_weight': os2_weight,
+            'variable_weights': _parse_variable_weights(data, sfnt_offset),
+        })
     return faces
 
 
@@ -800,6 +839,7 @@ def _candidate_from_parsed_face(
         full_name=display_face,
         postscript_name=choose_english(postscript_name) or choose_first(postscript_name),
         original_family=choose_first(family),
+        variable_weights=parsed_face.get('variable_weights', ()),
         aliases={alias for alias in aliases if alias},
         warnings=warnings,
     )
@@ -1129,6 +1169,7 @@ def build_custom_entries(faces: List[FontFace], custom_group_table: Optional[Dic
         for face in group_faces:
             if face.weight is not None:
                 weights.append(int(face.weight))
+            weights.extend(face.variable_weights)
             if face.style_name:
                 styles.append(face.style_name)
             if face.file_path:

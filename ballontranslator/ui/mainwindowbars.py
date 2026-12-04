@@ -10,6 +10,7 @@ from qtpy.QtWidgets import (
     QMenu,
     QPushButton,
     QSizePolicy,
+    QShortcut,
     QSpacerItem,
     QToolButton,
     QVBoxLayout,
@@ -355,6 +356,14 @@ class TitleBar(Widget):
         drawBoardAction.setShortcut(QKeySequence('P'))
         texteditAction = QAction(self.tr('Text Editor'), self)
         texteditAction.setShortcut(QKeySequence('T'))
+        self.ocrPreviewAction = QAction(self.tr('OCR Source Preview') + '\tShift+O', self)
+        self.ocrPreviewAction.setCheckable(True)
+        self.ocrPreviewShortcut = QShortcut(QKeySequence('Shift+O'), self.mainwindow)
+        self.ocrPreviewShortcut.setAutoRepeat(False)
+        self.ocrPreviewShortcut.activated.connect(self.ocrPreviewAction.toggle)
+        self.ocrPreviewAction.setToolTip(self.tr(
+            'Temporarily show OCR text with its detected writing direction and a source-language serif font.'
+        ))
         importTextStyles = QAction(self.tr('Import Text Styles'), self)
         exportTextStyles = QAction(self.tr('Export Text Styles'), self)
         self.darkModeAction = darkModeAction = QAction(self.tr('Dark Mode'), self)
@@ -379,7 +388,7 @@ class TitleBar(Widget):
         viewMenu.addSeparator()
         viewMenu.addActions(module_visibility_actions)
         viewMenu.addSeparator()
-        viewMenu.addActions([drawBoardAction, texteditAction])
+        viewMenu.addActions([drawBoardAction, texteditAction, self.ocrPreviewAction])
         viewMenu.addSeparator()
         viewMenu.addAction(importTextStyles)
         viewMenu.addAction(exportTextStyles)

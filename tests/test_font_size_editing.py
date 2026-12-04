@@ -246,6 +246,48 @@ class FontSizeEditingTests(unittest.TestCase):
         self.canvas.text_undo_stack.undo()
         self.assertEqual([item.toHtml() for item in (self.item, other)], old)
 
+    def test_multi_size_number_tracks_primary_without_changing_defaults(self):
+        block = TextBlock([400, 0, 600, 180])
+        block._bounding_rect = [400, 0, 200, 180]
+        block.translation = 'Another item'
+        block.fontformat.font_size = 30
+        other = TextBlkItem(block, 1)
+        other.setParentItem(self.canvas.textLayer)
+        other.setSelected(True)
+        self.panel.global_format.font_size = 77
+        with patch.object(self.canvas, 'primary_selected_text_item', return_value=other):
+            self.panel.set_textblk_item(None, multi_select=True, primary_item=other)
+            self.assertEqual(self.box.getFontSize(), '30+')
+            self.session.refresh()
+            self.assertEqual(self.box.getFontSize(), '30+')
+            self.session.begin()
+            self.assertAlmostEqual(self.session.start_size, 30)
+            self.session.cancel()
+        self.assertEqual(self.panel.global_format.font_size, 77)
+        self.assertTrue(self.panel.global_mode())
+
+    def test_weight_options_follow_format_even_with_stale_focused_family(self):
+        from ballontranslator.utils.font_registry import FontEntry, FontRegistry
+        from ballontranslator.utils.fontformat import FontWeight
+
+        entries = [
+            FontEntry('Arial', 'Arial', 'Arial', 'system', weights=[400, 700]),
+            FontEntry('Calibri', 'Calibri', 'Calibri', 'system', weights=[300, 400, 700]),
+        ]
+        with patch.object(shared, 'FONT_REGISTRY', FontRegistry(system_entries=entries)):
+            self.panel.update_font_entries(entries)
+            self.panel.familybox.set_current_family('Arial')
+            self.panel.show()
+            self.panel.familybox.setFocus()
+            self.app.processEvents()
+            self.panel.sync_inline_format(FontFormat(font_family='Calibri', font_weight=FontWeight.Light))
+            self.assertEqual(self.panel.fontWeightBox.weight(), FontWeight.Light)
+            self.assertGreaterEqual(self.panel.fontWeightBox.findData(300), 0)
+            self.panel.fontWeightBox.setFocus()
+            self.app.processEvents()
+            self.panel.sync_inline_format(FontFormat(font_family='Arial', font_weight=FontWeight.Normal))
+            self.assertEqual(self.panel.fontWeightBox.findData(300), -1)
+
     def test_distance_spacing_and_existing_transform_survive_resize(self):
         self.item._set_line_spacing_pair(3.0, LineSpacingType.Distance)
         state = TextTransformStack((BendTextTransform(0.3),))

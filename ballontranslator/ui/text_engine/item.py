@@ -186,6 +186,7 @@ class TextBlkItem(QGraphicsTextItem):
     undo_signal = Signal()
     push_undo_stack = Signal(int, bool)
     propagate_user_edited = Signal(int, int, str, bool)
+    scene_position_changed = Signal()
     visual_geometry_changed = Signal()
     inline_format_changed = Signal()
 
@@ -202,6 +203,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.under_ctrl = False
         self.draw_rect = show_rect
         self._ui_guide_suppressed = False
+        self.ocr_preview_active = False
         self._order_badge_visible = False
         self._order_number_override: Optional[int] = None
         self._order_badge_item: Optional[_OrderBadgeItem] = None
@@ -606,6 +608,8 @@ class TextBlkItem(QGraphicsTextItem):
         if controller is None:
             return super().itemChange(change, value)
         result = controller.item_change(change, value, super().itemChange)
+        if change == QGraphicsItem.GraphicsItemChange.ItemScenePositionHasChanged:
+            self.scene_position_changed.emit()
         if (
             change
             == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged
@@ -1170,18 +1174,31 @@ class TextBlkItem(QGraphicsTextItem):
         self.document().undo()
         self.in_redo_undo = False
         self.old_undo_steps = self.document().availableUndoSteps()
+        if self.ocr_preview_active:
+            self.visual_geometry_changed.emit()
 
     def redo(self) -> None:
         self.in_redo_undo = True
         self.document().redo()
         self.in_redo_undo = False
         self.old_undo_steps = self.document().availableUndoSteps()
+        if self.ocr_preview_active:
+            self.visual_geometry_changed.emit()
 
     def on_document_enlarged(self):
+        # OCR review uses one authored box for both writing directions. Font
+        # edits may overflow that box, but must never silently redefine it.
+        if self.ocr_preview_active:
+            return
         size = self.documentSize()
         self.set_size(size.width(), size.height())
 
     def paint(self, painter: QPainter, option: QStyleOptionGraphicsItem, widget: QWidget) -> None:
+        # Export suppresses UI guides and hides the OCR overlay together,
+        # so the unchanged translation is painted into the output image.
+        if self.ocr_preview_active and not self._ui_guide_suppressed:
+            self._paint_ui_guide(painter)
+            return
         self.geometry_controller.paint_item(
             painter,
             option,
@@ -1755,6 +1772,8 @@ class TextBlkItem(QGraphicsTextItem):
             self.repaint_background()
 
         self.is_formatting = False
+        if self.ocr_preview_active:
+            self.visual_geometry_changed.emit()
 
     def setFontFamily(self, value: str, repaint_background: bool = True, set_selected: bool = False, restore_cursor: bool = False):
         cursor, after_kwargs = self._before_set_ffmt(set_selected, restore_cursor)
@@ -1953,6 +1972,8 @@ class TextBlkItem(QGraphicsTextItem):
             self.geometry_controller.flush_deferred_compilation()
         finally:
             self.is_formatting = False
+        if self.ocr_preview_active:
+            self.visual_geometry_changed.emit()
 
     def setEmphasis(self, style: str, position: str) -> None:
         """Apply emphasis to a selection or the active insertion format."""
@@ -2223,7 +2244,7 @@ class TextBlkItem(QGraphicsTextItem):
         if self.effect_renderer.has_generated_effect_layers():
             repaint_background = True
         # Active contours constrain the text; squeezing their frame would reshape them.
-        if clip_size and self.layout.flow_profile is None:
+        if clip_size and self.layout.flow_profile is None and not self.ocr_preview_active:
             self.squeezeBoundingRect(True, repaint=False)
 
         self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)
@@ -2244,7 +2265,7 @@ class TextBlkItem(QGraphicsTextItem):
         self.layout.relayout_on_changed = True
         self.layout.reLayoutEverything()
         self._update_effect_padding()
-        if clip_size and self.layout.flow_profile is None:
+        if clip_size and self.layout.flow_profile is None and not self.ocr_preview_active:
             self.squeezeBoundingRect(cond_on_alignment=True)
 
         self._after_set_ffmt(cursor, repaint_background, restore_cursor, **after_kwargs)

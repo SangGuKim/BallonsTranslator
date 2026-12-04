@@ -327,6 +327,7 @@ class FontSizeRecalculationTests(unittest.TestCase):
         self.assertFalse(block.rich_text)
         image, manual = self.make_case()
         manual.det_model = None
+        image.fill(255)
         self.assertIsNone(recalculate_existing_font_size(image, manual, ModuleConfig()))
         self.assertEqual(manual.font_size, 99)
 
@@ -350,6 +351,80 @@ class FontSizeRecalculationTests(unittest.TestCase):
         self.assertFalse(block.rich_text)
         worker.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_disjoint_copied_box_measures_current_area_without_changing_source(self) -> None:
+        image, original = self.make_case()
+        image = cv2.copyMakeBorder(image, 0, 0, 0, 140, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+        copied = deepcopy(original)
+        copied._bounding_rect = [150, 10, 50, 170]
+        for y in (20, 60, 100, 140):
+            cv2.rectangle(image, (160, y), (185, y + 25), (0, 0, 0), 1)
+        before = deepcopy(copied.to_dict())
+        pixels = image.copy()
+        result = recalculate_existing_font_size(image, copied, ModuleConfig(), restrict_to_box=True)
+        self.assertIsNotNone(result)
+        self.assertAlmostEqual(result._detected_font_size, 26, delta=1)
+        self.assertEqual(result.det_model, copied.det_model)
+        self.assertEqual(result.lines, copied.lines)
+        self.assertEqual(result.xyxy, copied.xyxy)
+        self.assertEqual(result._bounding_rect, copied._bounding_rect)
+        self.assertEqual(result.translation, copied.translation)
+        self.assertEqual(copied.to_dict(), before)
+        np.testing.assert_array_equal(image, pixels)
+        again = recalculate_existing_font_size(image, result, ModuleConfig(), restrict_to_box=True)
+        self.assertEqual(again.font_size, result.font_size)
+        worker = FontSizeRecalculationThread()
+        spy = QSignalSpy(worker.processing_finished)
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                cv2.imwrite(str(Path(directory) / 'copied.png'), image)
+                with patch.object(worker, 'start'):
+                    worker.start_processing(directory, {'copied.png': [original, copied]}, ModuleConfig())
+                worker.run()
+            changes, skipped, failures = spy[0]
+            self.assertEqual(len(changes), 2)
+            self.assertAlmostEqual(changes[1][1]._detected_font_size, 26, delta=1)
+            self.assertEqual(skipped, 0)
+            self.assertFalse(failures)
+            self.assertEqual(copied.to_dict(), before)
+        finally:
+            worker.deleteLater()
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_overlapping_but_unmeasurable_source_does_not_expand_search(self) -> None:
+        image, block = self.make_case()
+        image.fill(255)
+        with patch('ballontranslator.utils.font_size_estimation.estimate_manual_block_ink_size') as manual:
+            self.assertIsNone(recalculate_existing_font_size(image, block, ModuleConfig(), restrict_to_box=True))
+            manual.assert_not_called()
+
+    def test_manual_multiline_boxes_preserve_source_geometry_and_pixels(self) -> None:
+        for vertical in (False, True):
+            with self.subTest(vertical=vertical):
+                _, block = self.make_case()
+                image = np.full((180, 240, 3), 255, np.uint8)
+                for y in (20, 65, 110):
+                    for x in (20, 60, 100, 140):
+                        cv2.rectangle(image, (x, y), (x + 19, y + 27), (0, 0, 0), -1)
+                if vertical:
+                    image = np.transpose(image, (1, 0, 2)).copy()
+                block.det_model = None
+                block.lines = []
+                block.src_is_vertical = vertical
+                block._bounding_rect = [10, 10, image.shape[1] - 20, image.shape[0] - 20]
+                before = deepcopy(block.to_dict())
+                pixels = image.copy()
+                result = recalculate_existing_font_size(image, block, ModuleConfig())
+                self.assertIsNotNone(result)
+                self.assertAlmostEqual(result._detected_font_size, 28, delta=1)
+                self.assertIsNone(result.det_model)
+                self.assertEqual(result.lines, [])
+                self.assertEqual(result._bounding_rect, block._bounding_rect)
+                self.assertEqual(result.translation, block.translation)
+                self.assertEqual(block.to_dict(), before)
+                np.testing.assert_array_equal(image, pixels)
+                again = recalculate_existing_font_size(image, result, ModuleConfig())
+                self.assertEqual(again.font_size, result.font_size)
 
     def test_range_dialog_chooses_only_requested_pages(self) -> None:
         project = ProjImgTrans()

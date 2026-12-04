@@ -39,6 +39,14 @@ absorbing their implementation or creating parallel models/renderers.
 
 ## State and geometry
 
+The window shortcut `Shift+O` toggles OCR source preview outside text input.
+`S` retains its projective scaling behavior.
+
+OCR source preview is a canvas-only proof using each block's
+`src_is_vertical` direction and a source-language serif face. It preserves the
+existing block order, translation, formatting, and undo history. Proof overlays
+are excluded from image export; entering translation editing ends the preview.
+
 Only committed `TextBlock` and `FontFormat` state belongs in project JSON.
 `QTextDocument`, cursor, selection, and IME belong to live editing. Layout records,
 padding, mappings, previews, pixmaps, and caches are derived and never persisted.

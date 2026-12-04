@@ -1713,6 +1713,39 @@ class RunPipelineDialogTests(unittest.TestCase):
         self.assertEqual(inserted.paint, SolidPaint())
         self.assertEqual(inserted.position, 'outside')
 
+    def test_empty_global_stroke_and_color_do_not_insert_an_effect(self):
+        global_format = FontFormat()
+        existing = TextBlock(bg_colors=[1, 2, 3])
+        missing = TextBlock()
+        blocks = [existing, missing]
+        owner = SimpleNamespace(
+            imgtrans_proj=SimpleNamespace(
+                num_pages=1, get_blklist_byidx=lambda _: blocks,
+                set_current_img_byidx=lambda _: None, save=lambda: None,
+            ),
+            llmContextEditor=SimpleNamespace(refresh_context=Mock()),
+            backup_blkstyles=[], _run_imgtrans_wo_textstyle_update=False,
+            _render_only=False, _render_global_format=global_format,
+            postprocess_translations=lambda _: None,
+            textPanel=SimpleNamespace(formatpanel=SimpleNamespace(global_format=global_format)),
+            st_manager=SimpleNamespace(auto_textlayout_flag=False,
+                                       updateSceneTextitems=lambda: None, textblk_item_list=[]),
+            pageList=SimpleNamespace(currentIndex=lambda: SimpleNamespace(row=lambda: 0)),
+            canvas=SimpleNamespace(updateCanvas=lambda: None), saveCurrentPage=lambda *args: None,
+        )
+        with patch.multiple(
+            pcfg, let_alignment_flag=1, let_writing_mode_flag=1,
+            let_fntsize_flag=1, let_fntstroke_flag=1, let_fntcolor_flag=1,
+            let_fnt_scolor_flag=1, let_fnteffect_flag=1, let_family_flag=1,
+        ), patch.multiple(pcfg.module, enable_detect=True, enable_ocr=True,
+                          enable_translate=False, enable_inpaint=False):
+            MainWindow.on_pagtrans_finished(owner, 0)
+            for block in blocks:
+                self.assertEqual(block.fontformat.text_effects.effects, ())
+            MainWindow.on_pagtrans_finished(owner, 0)
+            for block in blocks:
+                self.assertEqual(block.fontformat.text_effects.effects, ())
+
     def test_pipeline_auto_tate_chu_yoko_preserves_plain_text_format(self):
         settings = AutoTateChuYokoConfig(
             enabled=True,

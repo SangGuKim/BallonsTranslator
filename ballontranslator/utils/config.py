@@ -323,7 +323,7 @@ class DrawPanelConfig(Config):
         for name, default, minimum, maximum in (
             ('shape_fill_alpha', 255, 0, 255),
             ('shape_border_width', 5, 1, 1000),
-            ('inpainter_shape', 0, 0, 2),
+            ('inpainter_shape', 0, 0, 4),
             ('magicwand_tolerance', 32, 0, 255),
             ('magicwand_range', 0, -50, 50),
             ('magicwand_fill_mode', 0, 0, 2),
@@ -336,7 +336,7 @@ class DrawPanelConfig(Config):
             except (TypeError, ValueError, OverflowError):
                 LOGGER.warning('Discard invalid drawpanel.%s %r.', name, raw)
                 value = default
-            if not minimum <= value <= maximum:
+            if not minimum <= value <= maximum or (name == 'inpainter_shape' and value == 3):
                 LOGGER.warning('Discard out-of-range drawpanel.%s %r.', name, raw)
                 value = (
                     default if name in ('inpainter_shape', 'magicwand_fill_mode')

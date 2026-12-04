@@ -169,6 +169,142 @@ class CanvasSaveStateTests(unittest.TestCase):
         self.canvas.update_saved_undostep()
         self.canvas.setProjSaveState(False)
 
+    def test_ocr_preview_preserves_translation_save_and_export(self) -> None:
+        import copy
+        import gc
+
+        self.item.blk.src_is_vertical = True
+        self.item.blk.text = ['原文の確認']
+        self.manager.pairwidget_list[0].e_source.setPlainText('原文の確認')
+        self._save_page()
+        self.canvas.updateLayers()
+        self.manager.setTextEditMode(True)
+        before = copy.deepcopy(self.item.blk.to_dict())
+        html = self.item.toHtml()
+        undo_count = self.canvas.text_undo_stack.count()
+        exported = self.canvas.render_result_img()
+        self.manager.set_ocr_preview(True)
+        self.assertTrue(self.item.ocr_preview_active)
+        preview = self.manager._ocr_previews[self.item]
+        self.assertFalse(preview.pixmap().isNull())
+        self.assertEqual(self.item.toHtml(), html)
+        self.assertEqual(self.item.blk.to_dict(), before)
+        self.assertEqual(self.canvas.text_undo_stack.count(), undo_count)
+        self.assertEqual(self.canvas.render_result_img(), exported)
+        self.assertTrue(preview.isVisible())
+        self.manager.updateTextBlkList()
+        self.assertEqual(self.item.blk.to_dict(), before)
+        reference = weakref.ref(preview)
+        del preview
+        self.manager.set_ocr_preview(False)
+        gc.collect()
+        self.assertIsNone(reference())
+        self.assertFalse(self.item.ocr_preview_active)
+        self.assertEqual(self.item.toHtml(), html)
+
+    def test_shift_o_toggles_ocr_preview_without_intercepting_text_input(self) -> None:
+        from ballontranslator.ui.mainwindowbars import TitleBar
+
+        title_bar = TitleBar(self.host)
+        title_bar.ocrPreviewAction.toggled.connect(self.manager.set_ocr_preview)
+        self.manager.ocr_preview_changed.connect(title_bar.ocrPreviewAction.setChecked)
+        self.host.activateWindow()
+        self.app.processEvents()
+        self.canvas.gv.setFocus()
+        QTest.keyClick(self.canvas.gv.viewport(), Qt.Key.Key_O)
+        self.assertFalse(self.manager.ocr_preview_enabled)
+        self.canvas.gv.setFocus()
+        QTest.keyClick(self.canvas.gv.viewport(), Qt.Key.Key_O, Qt.KeyboardModifier.ShiftModifier)
+        self.assertTrue(self.manager.ocr_preview_enabled)
+        QTest.keyClick(self.canvas.gv.viewport(), Qt.Key.Key_O, Qt.KeyboardModifier.ShiftModifier)
+        self.assertFalse(self.manager.ocr_preview_enabled)
+        editor = self.manager.pairwidget_list[0].e_source
+        editor.setFocus()
+        QTest.keyClicks(editor, 'oO')
+        self.assertFalse(self.manager.ocr_preview_enabled)
+        self.assertIn('oO', editor.toPlainText())
+        self.canvas.gv.setFocus()
+        QTest.keyClick(self.canvas.gv.viewport(), Qt.Key.Key_O, Qt.KeyboardModifier.ShiftModifier)
+        self.assertTrue(self.manager.ocr_preview_enabled)
+
+    def test_ocr_preview_updates_letter_and_line_spacing_without_resizing(self) -> None:
+        from ballontranslator.utils.fontformat import LineSpacingType
+
+        self.item.blk.src_is_vertical = True
+        self.manager.pairwidget_list[0].e_source.setPlainText('日本語\n原文')
+        self.manager.set_ocr_preview(True)
+        preview = self.manager._ocr_previews[self.item]
+        rect = list(self.item.absBoundingRect())
+        for name, value in (
+            ('letter_spacing', 1.5),
+            ('line_spacing', 1.8),
+            ('line_spacing_type', int(LineSpacingType.Distance)),
+            ('line_spacing', 40),
+        ):
+            with self.subTest(parameter=name, value=value):
+                before = preview.pixmap().cacheKey()
+                self.panel.formatpanel.on_param_changed(name, value)
+                self.assertNotEqual(preview.pixmap().cacheKey(), before)
+                self.assertEqual(list(self.item.absBoundingRect()), rect)
+
+    def test_ocr_preview_follows_move_and_font_size_without_resizing_box(self) -> None:
+        self.manager.set_ocr_preview(True)
+        preview = self.manager._ocr_previews[self.item]
+        before = preview.pos()
+        offset = self.item.pos()
+        self.item.setPos(offset.x() + 30, offset.y() + 15)
+        self.assertEqual(preview.pos(), before + self.item.pos() - offset)
+        rect = list(self.item.absBoundingRect())
+        old_key = preview.pixmap().cacheKey()
+        self.panel.formatpanel.on_param_changed('font_size', 48)
+        self.assertEqual(list(self.item.absBoundingRect()), rect)
+        self.assertAlmostEqual(self.item.get_fontformat().font_size, 48, places=1)
+        self.assertNotEqual(preview.pixmap().cacheKey(), old_key)
+        session = self.panel.formatpanel.font_size_session
+        session.begin()
+        session.preview(40)
+        session.commit()
+        self.assertEqual(list(self.item.absBoundingRect()), rect)
+        self.assertGreater(self.item.get_fontformat().font_size, 48)
+        key_before_undo = preview.pixmap().cacheKey()
+        self.canvas.undo_textedit()
+        self.assertEqual(list(self.item.absBoundingRect()), rect)
+        self.assertNotEqual(preview.pixmap().cacheKey(), key_before_undo)
+
+    def test_ocr_preview_uses_source_direction_not_translation_direction(self) -> None:
+        from ballontranslator.ui.text_engine.ocr_preview import (
+            render_ocr_preview, source_serif_family,
+        )
+
+        family = source_serif_family('日本語')
+        self.item.blk._detected_font_size = 24
+        self.item.blk.src_is_vertical = True
+        vertical, _ = render_ocr_preview(self.item, '日本語の原文', family)
+        self.item.setVertical(True)
+        still_vertical, _ = render_ocr_preview(self.item, '日本語の原文', family)
+        self.assertEqual(vertical.toImage(), still_vertical.toImage())
+        self.item.blk.src_is_vertical = False
+        horizontal, _ = render_ocr_preview(self.item, '日本語の原文', family)
+        self.assertNotEqual(vertical.toImage(), horizontal.toImage())
+
+    def test_ocr_preview_refreshes_source_and_survives_page_replacement(self) -> None:
+        self.manager.set_ocr_preview(True)
+        preview = self.manager._ocr_previews[self.item]
+        old_key = preview.pixmap().cacheKey()
+        self.manager.pairwidget_list[0].e_source.setPlainText('changed OCR')
+        self.app.processEvents()
+        self.assertNotEqual(preview.pixmap().cacheKey(), old_key)
+        self.manager.clearSceneTextitems(SceneTextReplacementReason.PAGE_CHANGE)
+        self.assertFalse(self.manager._ocr_previews)
+        self.assertTrue(self.manager.ocr_preview_enabled)
+        self.manager.populateSceneTextitems()
+        self.assertEqual(len(self.manager._ocr_previews), 1)
+        item = self.manager.textblk_item_list[0]
+        self.assertTrue(item.ocr_preview_active)
+        item.startEdit()
+        self.assertFalse(self.manager.ocr_preview_enabled)
+        self.assertFalse(self.manager._ocr_previews)
+
     def test_resize_handle_selection_does_not_create_detached_windows(self) -> None:
         import gc
 

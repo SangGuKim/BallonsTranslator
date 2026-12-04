@@ -78,8 +78,6 @@ PUNSET_HALF = {chr(i) for i in range(0x21, 0x7F)}
 PUNSET_PAUSEORSTOP = {
     '。', '．', '，', '、', '：', '；', '！', '‼', '？', '⁇', '⁈', '⁉',
 }
-# 전각 구점과 독점은 영문 방향 설정과 관계없이 오른쪽 위에 배치한다.
-PUNSET_UPPER_RIGHT_STOP = {'、', '。', '，', '．'}
 PUNSET_ALIGNCENTER = {'·', '・', '‧', '●', '•'}
 # ASCII stops share the fullwidth placement convention, but not compact spacing.
 PUNSET_ALIGNTOPRIGHT = PUNSET_PAUSEORSTOP | set('!?.,')
@@ -492,8 +490,6 @@ class VerticalTextDocumentLayout(SceneTextLayout):
         return _single_glyph_character(line, candidates) or source_char
 
     def centers_vertical_glyph(self, char: str) -> bool:
-        if char in PUNSET_UPPER_RIGHT_STOP:
-            return False
         if char in PUNSET_PAUSEORSTOP:
             return self.fontformat.standard_vertical_roman_alignment
         if (

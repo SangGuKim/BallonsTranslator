@@ -503,3 +503,38 @@ def test_system_weight_alias_rule_does_not_hide_custom_entries() -> None:
 
     assert registry.entries() == [custom_base, system_light]
     assert registry.picker_entry_for_family('Example Light') is system_light
+
+
+def test_variable_weight_axis_bounds_and_truncation() -> None:
+    from ballontranslator.utils.font_registry import _parse_variable_weights
+
+    axis = b'wght' + struct.pack('>iiiHH', 200 << 16, 400 << 16, 800 << 16, 0, 256)
+    fvar = struct.pack('>HHHHHHHH', 1, 0, 16, 2, 1, 20, 0, 8) + axis
+    header = struct.pack('>IHHHH', 0x00010000, 1, 0, 0, 0)
+    directory = b'fvar' + struct.pack('>III', 0, 28, len(fvar))
+    data = header + directory + fvar
+    assert _parse_variable_weights(data, 0) == (200, 300, 400, 500, 600, 700, 800)
+    assert _parse_variable_weights(data[:-1], 0) == ()
+    malformed = bytearray(data)
+    struct.pack_into('>i', malformed, 28 + 16 + 4, 900 << 16)
+    assert _parse_variable_weights(bytes(malformed), 0) == ()
+
+
+def test_bundled_noto_variable_weights_reach_picker_entries() -> None:
+    from ballontranslator.utils.font_registry import build_custom_entries
+
+    root = Path(__file__).resolve().parents[1]
+    for filename, family in (
+        ('NotoSansKR-VariableFont_wght.ttf', 'Noto Sans KR'),
+        ('NotoSerifKR-VariableFont_wght.ttf', 'Noto Serif KR'),
+    ):
+        path = root / 'fonts' / filename
+        parsed = parse_font_names(path)
+        face = _candidate_from_parsed_face(
+            path, parsed[0], [family], _EmptyFontDatabase(), 'ko-KR',
+        )
+        assert face is not None
+        entries = build_custom_entries([face])
+        assert entries[0].canonical_family == family
+        minimum = 100 if family == 'Noto Sans KR' else 200
+        assert entries[0].weights == list(range(minimum, 1000, 100))

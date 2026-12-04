@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from qtpy.QtCore import Signal, Qt, QPointF, QSize, QSizeF, QLineF, QRectF, QSignalBlocker, QTimer
 from qtpy.QtWidgets import QAbstractSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem
-from qtpy.QtGui import QIcon, QPen, QColor, QCursor, QPainter, QPixmap, QBrush, QFontMetrics, QImage
+from qtpy.QtGui import QIcon, QPen, QColor, QCursor, QPainter, QPixmap, QBrush, QFontMetrics, QImage, QPolygonF
 
 from typing import Union, Tuple, List
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -276,6 +276,8 @@ class InpainterSelectorRow(Widget):
 
 class InpaintPanel(Widget):
 
+    shapeChanged = Signal(int)
+
     thicknessChanged = Signal(int)
     toleranceChanged = Signal(int)
     rangeChanged = Signal(int)
@@ -301,12 +303,17 @@ class InpaintPanel(Widget):
 
         shape_label = ToolNameLabel(100, self.tr('Tool Type'))
         self.shapeCombobox = QComboBox(self)
-        self.shapeCombobox.addItems([
-            self.tr('Circle Brush'),
-            self.tr('Rectangle Brush'),
-            self.tr('Magic Wand'),
-        ])
-        self.shapeChanged = self.shapeCombobox.currentIndexChanged
+        for name, shape in (
+            (self.tr('Circle Brush'), PenShape.Circle),
+            (self.tr('Rectangle Brush'), PenShape.Rectangle),
+            (self.tr('Magic Wand'), PenShape.MagicWand),
+            (self.tr('Polygon'), PenShape.Polygon),
+        ):
+            self.shapeCombobox.addItem(name, shape)
+        self.shapeCombobox.currentIndexChanged.connect(self.on_shape_changed)
+        self.shapeCombobox.setToolTip(self.tr(
+            'Polygon: click vertices, then press Enter or click near the start to close. Ctrl-click ignores snapping. Right-click vertices to restore the original image. Esc or the opposite button cancels.'
+        ))
         shape_layout = QHBoxLayout()
         shape_layout.addWidget(shape_label)
         shape_layout.addWidget(self.shapeCombobox)
@@ -368,8 +375,11 @@ class InpaintPanel(Widget):
             self.thicknessChanged.emit(value)
 
     @property
-    def shape(self):
-        return self.shapeCombobox.currentIndex()
+    def shape(self) -> int:
+        return self.shapeCombobox.currentData()
+
+    def on_shape_changed(self) -> None:
+        self.shapeChanged.emit(self.shape)
 
     @property
     def fill_mode(self) -> int:
@@ -383,7 +393,7 @@ class InpaintPanel(Widget):
 
     def sync_shape_controls(self) -> None:
         wand = self.is_magic_wand()
-        self.thickness_row.setVisible(not wand)
+        self.thickness_row.setVisible(self.shape in (PenShape.Circle, PenShape.Rectangle))
         self.tolerance_row.setVisible(wand)
         self.range_row.setVisible(wand)
         self.fill_mode_row.setVisible(wand)
@@ -731,6 +741,7 @@ class DrawingPanel(Widget):
         canvas.scalefactor_changed.connect(self.on_canvas_scalefactor_changed)
         canvas.end_create_rect.connect(self.on_end_create_rect)
         canvas.end_create_shape_fill.connect(self.fill_shape)
+        canvas.inpaint_polygon_finished.connect(self.on_inpaint_polygon_finished)
         canvas.magic_wand_clicked.connect(self.on_magic_wand_clicked)
         canvas.magic_wand_hover.connect(self.on_magic_wand_hover)
         canvas.magic_wand_hover_left.connect(self.clear_magic_wand_preview)
@@ -880,9 +891,10 @@ class DrawingPanel(Widget):
         if self.currentTool is self.inpaintTool:
             if self.canvas.painting_shape != shape:
                 self.canvas.reset_brush_line()
-            if shape == PenShape.MagicWand and self.canvas.painting_shape != shape:
-                # An accumulated Ctrl-brush stroke is not a wand selection.
-                self.clearInpaintItems()
+                self.canvas.cancel_inpaint_polygon()
+                if shape in (PenShape.MagicWand, PenShape.Polygon) or self.canvas.painting_shape == PenShape.Polygon:
+                    # Retained brush masks and point selections have different owners.
+                    self.clearInpaintItems()
             self.canvas.painting_shape = shape
         pcfg.drawpanel.inpainter_shape = shape
         self.inpaintConfigPanel.sync_shape_controls()
@@ -936,7 +948,46 @@ class DrawingPanel(Widget):
         x1, y1, width, height = cv2.boundingRect(mask)
         x2, y2 = x1 + width, y1 + height
         crop_mask = mask[y1:y2, x1:x2]
-        inpaint_rect = [x1, y1, x2, y2]
+        self._apply_inpaint_selection(crop_mask, [x1, y1, x2, y2], erasing)
+
+    def on_inpaint_polygon_finished(self, polygon: QPolygonF, erasing: bool = False) -> None:
+        """Fill a page-clipped polygon through the existing inpaint scheduler.
+
+        >>> callable(DrawingPanel.on_inpaint_polygon_finished)
+        True
+        """
+        if (
+            not self.isVisible()
+            or self.currentTool is not self.inpaintTool
+            or self.canvas.image_edit_mode != ImageEditMode.InpaintTool
+            or self.inpaintConfigPanel.shape != PenShape.Polygon
+            or not self.canvas.imgtrans_proj.img_valid
+        ):
+            return
+        img = self.canvas.imgtrans_proj.inpainted_array
+        height, width = img.shape[:2]
+        bounds = polygon.boundingRect().toAlignedRect().intersected(
+            QRectF(0, 0, width, height).toRect()
+        )
+        if bounds.isEmpty() or len(polygon) < 3:
+            return
+        x, y, width, height = bounds.getRect()
+        mask = np.zeros((height, width), np.uint8)
+        points = np.rint([(point.x() - x, point.y() - y) for point in polygon]).astype(np.int32)
+        if cv2.contourArea(points) == 0:
+            return
+        cv2.fillPoly(mask, [points], 255)
+        if not mask.any():
+            return
+        self._apply_inpaint_selection(mask, [x, y, x + width, y + height], erasing)
+
+    def _apply_inpaint_selection(
+        self, crop_mask: np.ndarray, inpaint_rect: list[int], erasing: bool,
+    ) -> None:
+        """Share restoration, context padding and submission for region tools."""
+        proj = self.canvas.imgtrans_proj
+        img = proj.inpainted_array
+        x1, y1, x2, y2 = inpaint_rect
         if erasing:
             origin = proj.img_array[y1:y2, x1:x2]
             inpainted = img[y1:y2, x1:x2]
@@ -1154,6 +1205,7 @@ class DrawingPanel(Widget):
         if not self.sender().isChecked():
             # A tool change ends its brush gesture, not the physical Ctrl hold.
             self.canvas.reset_brush_line()
+            self.canvas.cancel_inpaint_polygon()
             self.clearInpaintItems()
 
     def set_config(self, config: DrawPanelConfig) -> None:
@@ -1166,7 +1218,9 @@ class DrawingPanel(Widget):
         self.setInpaintToolWidth(config.inpainter_width)
         self.inpaintConfigPanel.thicknessSlider.setValue(int(config.inpainter_width))
         with QSignalBlocker(self.inpaintConfigPanel.shapeCombobox):
-            self.inpaintConfigPanel.shapeCombobox.setCurrentIndex(config.inpainter_shape)
+            self.inpaintConfigPanel.shapeCombobox.setCurrentIndex(
+                self.inpaintConfigPanel.shapeCombobox.findData(config.inpainter_shape)
+            )
         self.setInpaintShape(config.inpainter_shape)
         self.inpaintConfigPanel.toleranceSlider.setValue(config.magicwand_tolerance)
         self.inpaintConfigPanel.rangeSlider.setValue(config.magicwand_range)
@@ -1414,7 +1468,7 @@ class DrawingPanel(Widget):
             self.runInpaint()
 
     def on_begin_scale_tool(self, pos: QPointF):
-        if self.currentTool == self.inpaintTool and self.inpaintConfigPanel.is_magic_wand():
+        if self.currentTool == self.inpaintTool and self.inpaintConfigPanel.shape in (PenShape.MagicWand, PenShape.Polygon):
             return
         if self.currentTool == self.penTool:
             circle_pen = QPen(self.pentool_pen)
@@ -1489,6 +1543,9 @@ class DrawingPanel(Widget):
             return
         if self.inpaintConfigPanel.is_magic_wand():
             self.canvas.set_canvas_cursor(magic_wand_cursor())
+            return
+        if self.inpaintConfigPanel.shape == PenShape.Polygon:
+            self.canvas.set_canvas_cursor(Qt.CursorShape.CrossCursor)
             return
         self.canvas.set_canvas_cursor(
             self.get_pen_cursor(
@@ -1632,6 +1689,7 @@ class DrawingPanel(Widget):
             self.clearInpaintItems()
 
     def hideEvent(self, e) -> None:
+        self.canvas.cancel_inpaint_polygon()
         self.canvas.reset_brush_line()
         self.canvas.cancel_shape_fill()
         self.canvas.set_magic_wand_hover_tracking(False)

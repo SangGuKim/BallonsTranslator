@@ -65,6 +65,58 @@ def _separated_short_line_glyphs(
     return [(float(size[0]), float(size[1])) for _, _, size in candidates]
 
 
+def estimate_manual_block_ink_size(
+    image: np.ndarray, block: TextBlock, *, character_extent: bool = True,
+    area_metric: bool = True, square_metric: bool = True,
+) -> Optional[float]:
+    """Measure a manual source box after separating its rows or columns.
+
+    >>> estimate_manual_block_ink_size(np.full((20, 20, 3), 255, np.uint8), TextBlock()) is None
+    True
+    """
+    from copy import copy
+
+    rect = np.asarray(block.bounding_rect(), dtype=np.float64)
+    if rect.shape != (4,) or not np.isfinite(rect).all() or np.any(rect[2:] <= 0):
+        return None
+    left, top = np.maximum(0, np.floor(rect[:2])).astype(int)
+    right, bottom = np.minimum(image.shape[1::-1], np.ceil(rect[:2] + rect[2:])).astype(int)
+    if left >= right or top >= bottom:
+        return None
+    crop = image[top:bottom, left:right]
+    gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY) if crop.ndim == 3 else crop
+    if float(np.std(gray)) < 8:
+        return None
+    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+    foreground = binary == 0 if np.mean(binary > 0) >= 0.5 else binary > 0
+    vertical = block.src_is_vertical if block.src_is_vertical is not None else block.vertical
+    projection = foreground.sum(axis=0 if vertical else 1)
+    # 작은 잡음은 줄로 세지 않고, 획 사이의 한두 픽셀 틈만 연결한다.
+    occupied = (projection >= max(2, (bottom - top if vertical else right - left) * 0.02)).astype(np.uint8)
+    occupied = cv2.morphologyEx(occupied.reshape(1, -1), cv2.MORPH_CLOSE,
+                              np.ones((1, 3), np.uint8)).ravel()
+    edges = np.flatnonzero(np.diff(np.r_[0, occupied, 0].astype(np.int8)))
+    lines = []
+    for start, end in zip(edges[::2], edges[1::2]):
+        if end - start < 4:
+            continue
+        if vertical:
+            x1, y1, x2, y2 = left + int(start), top, left + int(end), bottom
+        else:
+            x1, y1, x2, y2 = left, top + int(start), right, top + int(end)
+        lines.append([[x1, y1], [x2, y1], [x2, y2], [x1, y2]])
+    if not lines:
+        return None
+    # 측정용 줄만 임시로 만든다. 수동 박스와 저장된 원문 좌표는 유지한다.
+    work = copy(block)
+    work.lines = lines
+    work.src_is_vertical = bool(vertical)
+    return estimate_source_ink_size(
+        image, work, character_extent=character_extent, area_metric=area_metric,
+        square_metric=square_metric, measurement_rect=tuple(rect),
+    )
+
+
 def estimate_source_ink_size(
     image: np.ndarray, block: TextBlock, character_extent: bool = False, *,
     area_metric: bool = False, square_metric: bool = False,
