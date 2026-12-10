@@ -15,12 +15,9 @@ from ballontranslator.utils.logger import logger as LOGGER
 from ballontranslator.utils.text_processing import is_cjk
 from ballontranslator.utils.textblock import TextBlock, TextAlignment
 from ballontranslator.utils.text_effects import (
-    SolidPaint,
-    effect_paint_fallback_color,
+    StrokeEffect,
     primary_stroke,
-    with_non_stroke_effects,
-    with_primary_stroke,
-    without_primary_stroke,
+    with_stroke_effects,
 )
 from ballontranslator.utils import shared
 from ballontranslator.utils.message import create_error_dialog, create_info_dialog
@@ -2025,9 +2022,7 @@ class MainWindow(mainwindow_cls):
                 
         # override font format if necessary
         override_fnt_size = pcfg.let_fntsize_flag == 1
-        override_fnt_stroke = pcfg.let_fntstroke_flag == 1
         override_fnt_color = pcfg.let_fntcolor_flag == 1
-        override_fnt_scolor = pcfg.let_fnt_scolor_flag == 1
         override_alignment = pcfg.let_alignment_flag == 1
         override_effect = pcfg.let_fnteffect_flag == 1
         override_writing_mode = pcfg.let_writing_mode_flag == 1
@@ -2045,6 +2040,11 @@ class MainWindow(mainwindow_cls):
         )
         
         if not inpaint_only:
+            global_strokes = None
+            if not override_effect and (pcfg.let_fntstroke_flag == 1 or pcfg.let_fnt_scolor_flag == 1):
+                global_strokes = tuple(
+                    effect for effect in gf.text_effects if isinstance(effect, StrokeEffect)
+                )
             for ii, blk in enumerate(blk_list):
                 if self._run_imgtrans_wo_textstyle_update and ffmt_list is not None:
                     blk.fontformat.merge(ffmt_list[ii])
@@ -2055,33 +2055,16 @@ class MainWindow(mainwindow_cls):
                         apply_pipeline_font_size(blk)
                     elif blk._detected_font_size > 0 and not enable_detect:
                         blk.font_size = blk._detected_font_size
-                    if override_fnt_stroke:
-                        global_stroke = primary_stroke(gf.text_effects)
-                        if global_stroke is None:
-                            blk.fontformat.text_effects = without_primary_stroke(
-                                blk.fontformat.text_effects
-                            )
-                        else:
-                            blk.fontformat.text_effects = with_primary_stroke(
-                                blk.fontformat.text_effects, width=global_stroke.width,
-                            )
+                    if override_effect:
+                        blk.fontformat.text_effects = gf.text_effects
+                    elif global_strokes is not None:
+                        blk.fontformat.text_effects = with_stroke_effects(
+                            blk.fontformat.text_effects, global_strokes,
+                        )
                     elif enable_ocr:
                         blk.recalulate_stroke_width()
                     if override_fnt_color:
                         blk.set_font_colors(fg_colors=gf.frgb)
-                    if override_fnt_scolor and primary_stroke(blk.fontformat.text_effects) is not None:
-                        global_stroke = primary_stroke(gf.text_effects)
-                        paint = (
-                            SolidPaint(effect_paint_fallback_color(
-                                global_stroke.paint
-                            ))
-                            if global_stroke is not None
-                            else SolidPaint()
-                        )
-                        blk.fontformat.text_effects = with_primary_stroke(
-                            blk.fontformat.text_effects,
-                            paint=paint,
-                        )
                     if override_writing_mode:
                         blk.vertical = gf.vertical
                     if override_alignment:
@@ -2092,11 +2075,6 @@ class MainWindow(mainwindow_cls):
                             blk.alignment = TextAlignment.Center
                         elif not blk.src_is_vertical:
                             blk.recalulate_alignment()
-                    if override_effect:
-                        blk.fontformat.text_effects = with_non_stroke_effects(
-                            blk.fontformat.text_effects,
-                            gf.text_effects,
-                        )
                     if override_font_family or blk.font_family is None:
                         blk.font_family = gf.font_family
                         if blk.rich_text:
