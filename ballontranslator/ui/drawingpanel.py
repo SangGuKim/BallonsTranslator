@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from qtpy.QtCore import Signal, Qt, QPointF, QSize, QSizeF, QLineF, QRectF, QSignalBlocker, QTimer
-from qtpy.QtWidgets import QAbstractSpinBox, QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem
+from qtpy.QtWidgets import QAbstractSpinBox, QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem, QFileDialog
 from qtpy.QtGui import QIcon, QPen, QColor, QCursor, QPainter, QPixmap, QBrush, QFontMetrics, QImage, QPolygonF
 
 from typing import Union, Tuple, List
 from concurrent.futures import Future, ThreadPoolExecutor
 from math import log
+from zipfile import BadZipFile
 import numpy as np
 import cv2
 
@@ -20,6 +21,10 @@ from ballontranslator.utils.imgproc_utils import (
     MagicWandFillMode,
 )
 from ballontranslator.utils.textblock_mask import canny_flood, connected_canny_flood, region_mask
+from ballontranslator.utils.watermark_templates import (
+    collect_watermark_sample, load_watermark_templates, restore_watermark,
+    export_watermark_samples, import_watermark_samples, save_watermark_management, delete_watermark_samples,
+)
 from ballontranslator.utils.logger import logger
 from .cursor import magic_wand_cursor
 from .funcmaps import get_maskseg_method
@@ -648,6 +653,9 @@ class RectPanel(Widget):
     mask_changed = Signal()
     delete_btn_clicked = Signal()
     inpaint_btn_clicked = Signal()
+    template_manage_requested = Signal()
+    template_import_requested = Signal()
+    template_export_requested = Signal()
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
 
@@ -676,9 +684,35 @@ class RectPanel(Widget):
         self.methodComboBox.addItems([
             self.tr('method 1'), 
             self.tr('method 2'),
-            self.tr('Use Existing Mask')
+            self.tr('Use Existing Mask'),
+            self.tr('Fill with Background Color'),
+            self.tr('Color Component Mask'),
+            self.tr('Restore from Template'),
         ])
         self.methodComboBox.activated.connect(self.on_inpaint_seg_method_changed)
+        self.templateComboBox = QComboBox(self)
+        self.templateComboBox.setIconSize(QSize(28, 28))
+        self.templateComboBox.addItem(self.tr('Automatic template'), None)
+        self.templateComboBox.currentIndexChanged.connect(self.mask_changed)
+        self.template_status = QLabel(self)
+        self.template_status.setWordWrap(True)
+        self.template_grayscale_checker = QCheckBox(self.tr('Grayscale restored area'))
+        self.template_grayscale_checker.setChecked(pcfg.drawpanel.rectool_template_grayscale)
+        self.template_grayscale_checker.toggled.connect(self._on_template_grayscale_changed)
+        self.template_transfer = Widget(self)
+        transfer_layout = QHBoxLayout(self.template_transfer)
+        transfer_layout.setContentsMargins(0, 0, 0, 0)
+        self.template_manage_btn = QPushButton(self.tr('Manage Templates'))
+        self.template_manage_btn.clicked.connect(self.template_manage_requested)
+        self.template_import_btn = QPushButton(self.tr('Import Templates'))
+        self.template_export_btn = QPushButton(self.tr('Export Templates'))
+        self.template_import_btn.clicked.connect(self.template_import_requested)
+        self.template_export_btn.clicked.connect(self.template_export_requested)
+        transfer_layout.addWidget(self.template_import_btn)
+        transfer_layout.addWidget(self.template_export_btn)
+        self.templateComboBox.hide()
+        self.template_status.hide()
+        self.methodComboBox.currentIndexChanged.connect(self._sync_template_controls)
         self.use_mask_checker = QCheckBox(self.tr('Use mask'))
         self.use_mask_checker.setToolTip(self.tr(
             'When unchecked, LLM inpainters receive no mask and the entire rectangle is replaced. '
@@ -719,9 +753,29 @@ class RectPanel(Widget):
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.inpainter_selector)
         layout.addLayout(glayout)
+        layout.addWidget(self.templateComboBox)
+        layout.addWidget(self.template_status)
+        layout.addWidget(self.template_grayscale_checker)
+        layout.addWidget(self.template_manage_btn)
+        layout.addWidget(self.template_transfer)
         layout.addWidget(self.inpainter_selector.prompt_panel)
         layout.addLayout(self.btnlayout)
         layout.setSpacing(14)
+
+    def _sync_template_controls(self) -> None:
+        enabled = self.use_mask_checker.isChecked() and self.methodComboBox.currentIndex() == 5
+        self.templateComboBox.setVisible(enabled)
+        self.template_grayscale_checker.setVisible(enabled)
+        self.template_transfer.setVisible(enabled)
+        collecting = self.use_mask_checker.isChecked() and self.methodComboBox.currentIndex() == 3
+        self.template_manage_btn.setVisible(enabled or collecting)
+        self.template_status.setVisible(enabled or collecting)
+        self.dilate_label.setEnabled(self.use_mask_checker.isChecked() and not enabled)
+        self.dilate_slider.setEnabled(self.use_mask_checker.isChecked() and not enabled)
+        self.dilateSpinBox.setEnabled(self.use_mask_checker.isChecked() and not enabled)
+
+    def _on_template_grayscale_changed(self, enabled: bool) -> None:
+        pcfg.drawpanel.rectool_template_grayscale = enabled
 
     def on_inpaint_seg_method_changed(self) -> None:
         pcfg.drawpanel.rectool_method = self.methodComboBox.currentIndex()
@@ -734,6 +788,7 @@ class RectPanel(Widget):
         for control in (self.dilate_label, self.dilate_slider, self.methodComboBox):
             control.setEnabled(use_mask)
             control.setToolTip(hint)
+        self._sync_template_controls()
         self.mask_changed.emit()
 
     def on_auto_changed(self):
@@ -771,6 +826,8 @@ class DrawingPanel(Widget):
         self.canvas = canvas
         self.inpaint_stroke: StrokeImgItem = None
         self.rect_inpaint_dict: dict = None
+        self._watermark_project_dir: str | None = None
+        self._watermark_templates = None
         self.inpaint_mask_array: np.ndarray = None
         self.extracted_imask_array: np.ndarray = None
 
@@ -842,6 +899,9 @@ class DrawingPanel(Widget):
         self.rectPanel.delete_btn_clicked.connect(self.on_rect_deletebtn_clicked)
         self.rectPanel.dilate_ksize_changed.connect(self.on_rectool_ksize_changed)
         self.rectPanel.mask_changed.connect(self._update_rect_mask)
+        self.rectPanel.template_manage_requested.connect(self._manage_watermark_templates)
+        self.rectPanel.template_import_requested.connect(self._import_watermark_templates)
+        self.rectPanel.template_export_requested.connect(self._export_watermark_templates)
         brush_selector, rect_selector = self._inpainter_selector_rows()
         brush_selector.prompt_changed.connect(rect_selector.syncFromConfig)
         rect_selector.prompt_changed.connect(brush_selector.syncFromConfig)
@@ -1306,6 +1366,7 @@ class DrawingPanel(Widget):
         self.rectPanel.dilate_slider.setValue(config.recttool_dilate_ksize)
         self.rectPanel.autoChecker.setChecked(config.rectool_auto)
         self.rectPanel.methodComboBox.setCurrentIndex(config.rectool_method)
+        self.rectPanel.template_grayscale_checker.setChecked(config.rectool_template_grayscale)
         self.rectPanel.use_mask_checker.setChecked(config.rectool_use_mask)
         self.shapePanel.shapeCombobox.setCurrentIndex(
             self.shapePanel.shapeCombobox.findData(config.shape_fill_shape)
@@ -1651,9 +1712,10 @@ class DrawingPanel(Widget):
 
             xyxy = [rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height()]
             xyxy = np.array(xyxy)
-            xyxy[[0, 2]] = np.clip(xyxy[[0, 2]], 0, im_w - 1)
-            xyxy[[1, 3]] = np.clip(xyxy[[1, 3]], 0, im_h - 1)
-            x1, y1, x2, y2 = xyxy.astype(np.int64)
+            xyxy[[0, 2]] = np.clip(xyxy[[0, 2]], 0, im_w)
+            xyxy[[1, 3]] = np.clip(xyxy[[1, 3]], 0, im_h)
+            x1, y1 = np.floor(xyxy[:2]).astype(np.int64)
+            x2, y2 = np.ceil(xyxy[2:]).astype(np.int64)
             if y2 - y1 < 2 or x2 - x1 < 2:
                 self.canvas.image_edit_mode = ImageEditMode.RectTool
                 return
@@ -1702,18 +1764,143 @@ class DrawingPanel(Widget):
         command.setText(self.tr('Shape Erase') if erasing else self.tr('Shape Fill'))
         self.canvas.push_undo_command(command)
 
+    def _manage_watermark_templates(self) -> None:
+        from .watermark_manager_dialog import WatermarkManagerDialog
+
+        project_dir = self.canvas.imgtrans_proj.directory
+        if not project_dir:
+            return
+        dialog = WatermarkManagerDialog(project_dir, self.window())
+        try:
+            if dialog.exec_() == dialog.DialogCode.Accepted:
+                self._watermark_templates = None
+                delete_watermark_samples(project_dir, dialog.deleted_names)
+                save_watermark_management(project_dir, dialog.management)
+                self._update_rect_mask()
+        except (OSError, ValueError) as error:
+            LOGGER.warning('Watermark management save failed: %s', error)
+            self.rectPanel.template_status.setText(self.tr('Template management save failed.'))
+        finally:
+            dialog.deleteLater()
+
+    def _import_watermark_templates(self) -> None:
+        project_dir = self.canvas.imgtrans_proj.directory
+        if not project_dir:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, self.tr('Import Templates'), project_dir, self.tr('Template archives (*.zip)'))
+        if not path:
+            return
+        try:
+            count = import_watermark_samples(project_dir, path)
+            self._watermark_templates = None
+            self._update_rect_mask()
+            self.rectPanel.template_status.setText(self.tr('Imported samples: %1').replace('%1', str(count)))
+        except (OSError, ValueError, BadZipFile) as error:
+            LOGGER.warning('Watermark import failed: %s', error)
+            self.rectPanel.template_status.setText(self.tr('Template import failed.'))
+
+    def _export_watermark_templates(self) -> None:
+        project_dir = self.canvas.imgtrans_proj.directory
+        if not project_dir:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, self.tr('Export Templates'), project_dir, self.tr('Template archives (*.zip)'))
+        if not path:
+            return
+        try:
+            count = export_watermark_samples(project_dir, path)
+            self.rectPanel.template_status.setText(self.tr('Exported samples: %1').replace('%1', str(count)))
+        except (OSError, ValueError) as error:
+            LOGGER.warning('Watermark export failed: %s', error)
+            self.rectPanel.template_status.setText(self.tr('Template export failed.'))
+
     def _update_rect_mask(self) -> None:
         if self.rect_inpaint_dict is None:
             return
         request = self.rect_inpaint_dict
         x1, y1, x2, y2 = request['inpaint_rect']
         use_mask = self.rectPanel.use_mask_checker.isChecked()
-        method = get_maskseg_method() if use_mask else region_mask
-        self.inpaint_mask_array, balloon_mask, info = method(
-            request['img'], mask=self.canvas.imgtrans_proj.mask_array[y1:y2, x1:x2],
-        )
+        method_index = self.rectPanel.methodComboBox.currentIndex()
+        fill_color = None
+        color_mask = use_mask and method_index == 4
+        template_restore = use_mask and method_index == 5
+        request['template_restored'] = None
+        if template_restore:
+            project_dir = self.canvas.imgtrans_proj.directory
+            selector = self.rectPanel.templateComboBox
+            if self._watermark_templates is None or project_dir != self._watermark_project_dir:
+                previous = selector.currentData() if project_dir == self._watermark_project_dir else None
+                self._watermark_project_dir = project_dir
+                self._watermark_templates = load_watermark_templates(project_dir)
+                _, templates = self._watermark_templates
+                with QSignalBlocker(selector):
+                    selector.clear()
+                    selector.addItem(self.tr('Automatic template'), None)
+                    for template in templates:
+                        h, w = template.mask.shape
+                        preview = np.clip(np.rint(template.overlay + template.transmission[..., None] * 255), 0, 255).astype(np.uint8)
+                        icon = QIcon(ndarray2pixmap(preview))
+                        selector.addItem(icon, f'{template.label or template.name} ({w} × {h})', template.name)
+                    selector.setCurrentIndex(max(0, selector.findData(previous)))
+            sample_count, templates = self._watermark_templates
+            result = restore_watermark(request['img'], templates, selector.currentData())
+            self.inpaint_mask_array = np.zeros(request['img'].shape[:2], np.uint8)
+            if result is not None:
+                name, request['template_restored'], self.inpaint_mask_array = result
+                label = next((template.label for template in templates if template.name == name), '')
+                self.rectPanel.template_status.setText(self.tr('Matched template: %1').replace('%1', label or name))
+            elif not templates:
+                self.rectPanel.template_status.setText(self.tr('Collected samples: %1. Collect matching marks on contrasting backgrounds.').replace('%1', str(sample_count)))
+            else:
+                self.rectPanel.template_status.setText(self.tr('No matching template. Adjust the rectangle or select another template.'))
+            request.update(use_mask=True, need_inpaint=False, bground_rgb=[0, 0, 0],
+                           ballon_mask=self.inpaint_mask_array, fill_color=None, color_mask=False,
+                           template_restore=True)
+            self._update_rect_mask_preview()
+            return
+        request['template_restore'] = False
+        if use_mask and method_index == 3:
+            img = request['img']
+            rgb = img[..., :3]
+            visible = img[..., 3] != 0 if img.shape[2] == 4 else np.ones(rgb.shape[:2], dtype=bool)
+            # Sample the actual background on the crop boundary. Bucket nearby
+            # colors before measuring the representative color to tolerate compression.
+            edge = np.zeros(rgb.shape[:2], dtype=bool)
+            edge[[0, -1], :] = True
+            edge[:, [0, -1]] = True
+            samples = rgb[edge & visible]
+            if not len(samples):
+                samples = rgb[visible]
+            fill_color = np.zeros(3, dtype=np.uint8)
+            foreground = np.zeros(rgb.shape[:2], dtype=bool)
+            if len(samples):
+                _, groups, counts = np.unique(samples // 16, axis=0, return_inverse=True, return_counts=True)
+                dominant = int(np.argmax(counts))
+                background = samples[groups == dominant]
+                fill_color = np.rint(np.median(background, axis=0)).astype(np.uint8)
+                distance = np.max(np.abs(rgb.astype(np.int16) - fill_color.astype(np.int16)), axis=2)
+                foreground = visible & (distance > 8)
+        elif color_mask:
+            img = request['img']
+            rgb = img[..., :3]
+            foreground = np.ptp(rgb, axis=2) > 4
+            if img.shape[2] == 4:
+                foreground &= img[..., 3] != 0
+        if fill_color is not None or color_mask:
+            mask = foreground.astype(np.uint8) * 255
+            contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            self.inpaint_mask_array = np.zeros_like(mask)
+            cv2.drawContours(self.inpaint_mask_array, contours, -1, 255, cv2.FILLED)
+            balloon_mask = self.inpaint_mask_array
+            info = {'need_inpaint': color_mask,
+                    'bground_rgb': [0, 0, 0] if color_mask else fill_color.tolist()}
+        else:
+            method = get_maskseg_method() if use_mask else region_mask
+            self.inpaint_mask_array, balloon_mask, info = method(
+                request['img'], mask=self.canvas.imgtrans_proj.mask_array[y1:y2, x1:x2],
+            )
         request.update(use_mask=use_mask, need_inpaint=info['need_inpaint'],
-                       bground_rgb=info['bground_rgb'], ballon_mask=balloon_mask)
+                       bground_rgb=info['bground_rgb'], ballon_mask=balloon_mask,
+                       fill_color=fill_color, color_mask=color_mask)
         self._update_rect_mask_preview()
 
     def inpaintRect(self, inpaint_dict: dict) -> None:
@@ -1728,7 +1915,14 @@ class DrawingPanel(Widget):
         qwen_rectangle = not inpaint_dict['use_mask'] and inpainter == 'qwen-image-2-1-turbo'
         flat_fill = (inpaint_dict['use_mask'] and not is_promptable_inpainter(inpainter)
                      and not need_inpaint and pcfg.module.check_need_inpaint)
-        if qwen_rectangle or flat_fill:
+        fill_color = inpaint_dict.get('fill_color')
+        template_restore = inpaint_dict.get('template_restore', False)
+        if template_restore and inpaint_dict.get('template_restored') is None:
+            return
+        if inpaint_dict.get('color_mask') and not mask.any():
+            self._finish_inpaint()
+            return
+        if qwen_rectangle or flat_fill or fill_color is not None or template_restore:
             page = self.canvas.imgtrans_proj.inpainted_array
             x1, y1, x2, y2 = inpaint_dict['inpaint_rect']
             if not np.array_equal(img, page[y1:y2, x1:x2]):
@@ -1736,7 +1930,32 @@ class DrawingPanel(Widget):
                             inpaint_dict['inpaint_rect'])
                 self._finish_inpaint()
                 return
-        if qwen_rectangle:
+        if template_restore:
+            restored = inpaint_dict['template_restored'].copy()
+            if self.rectPanel.template_grayscale_checker.isChecked():
+                selected = mask > 0
+                gray = cv2.cvtColor(restored[..., :3], cv2.COLOR_RGB2GRAY)
+                restored[..., :3][selected] = gray[selected, None]
+            self.canvas.push_undo_command(InpaintUndoCommand(
+                self.canvas, restored, mask, inpaint_dict['inpaint_rect'],
+                merge_existing_mask=True,
+            ))
+            self._finish_inpaint()
+        elif fill_color is not None:
+            selected = mask > 0
+            if np.any(selected):
+                if collect_watermark_sample(self.canvas.imgtrans_proj.directory, img, fill_color, self.inpaint_mask_array):
+                    self._watermark_templates = None
+                    self.rectPanel.template_status.setText(self.tr('Watermark sample collected.'))
+                else:
+                    self.rectPanel.template_status.setText(self.tr('No new watermark sample.'))
+                filled = img.copy()
+                filled[..., :3][selected] = fill_color
+                self.canvas.push_undo_command(InpaintUndoCommand(
+                    self.canvas, filled, mask, inpaint_dict['inpaint_rect'], merge_existing_mask=True,
+                ))
+            self._finish_inpaint()
+        elif qwen_rectangle:
             # With "Use mask" off, the staged mask already covers just the rectangle.
             self.runInpaint(inpaint_dict=self._masked_draw_request(inpaint_dict['inpaint_rect'], mask))
         elif flat_fill:
@@ -1770,7 +1989,8 @@ class DrawingPanel(Widget):
         if self.rect_inpaint_dict is None or self.inpaint_mask_array is None:
             return
         mask = (self.rectPanel.post_process_mask(self.inpaint_mask_array)
-                if self.rect_inpaint_dict['use_mask'] else self.inpaint_mask_array)
+                if self.rect_inpaint_dict['use_mask'] and not self.rect_inpaint_dict.get('template_restore')
+                else self.inpaint_mask_array)
         self.rect_inpaint_dict['mask'] = mask
         user_preview_mask = np.zeros((mask.shape[0], mask.shape[1], 4), dtype=np.uint8)
         user_preview_mask[:, :, [0, 2, 3]] = (mask[:, :, np.newaxis] / 2).astype(np.uint8)

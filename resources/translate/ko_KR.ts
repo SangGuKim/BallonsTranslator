@@ -1130,6 +1130,62 @@ Delete 키를 누르면 선택한 앵커가 삭제됩니다. Esc 키를 누르�
 <context>
     <name>DrawingPanel</name>
     <message>
+        <source>Template management save failed.</source>
+        <translation>템플릿 관리 설정을 저장하지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>Watermark sample collected.</source>
+        <translation>워터마크 샘플을 수집했습니다.</translation>
+    </message>
+    <message>
+        <source>No new watermark sample.</source>
+        <translation>새 워터마크 샘플이 없습니다.</translation>
+    </message>
+    <message>
+        <source>Import Templates</source>
+        <translation>템플릿 가져오기</translation>
+    </message>
+    <message>
+        <source>Export Templates</source>
+        <translation>템플릿 내보내기</translation>
+    </message>
+    <message>
+        <source>Template archives (*.zip)</source>
+        <translation>템플릿 압축 파일 (*.zip)</translation>
+    </message>
+    <message>
+        <source>Imported samples: %1</source>
+        <translation>가져온 샘플: %1개</translation>
+    </message>
+    <message>
+        <source>Exported samples: %1</source>
+        <translation>내보낸 샘플: %1개</translation>
+    </message>
+    <message>
+        <source>Template import failed.</source>
+        <translation>템플릿을 가져오지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>Template export failed.</source>
+        <translation>템플릿을 내보내지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>Automatic template</source>
+        <translation>템플릿 자동 선택</translation>
+    </message>
+    <message>
+        <source>Matched template: %1</source>
+        <translation>일치한 템플릿: %1</translation>
+    </message>
+    <message>
+        <source>Collected samples: %1. Collect matching marks on contrasting backgrounds.</source>
+        <translation>수집된 샘플: %1개. 같은 표시를 서로 다른 배경에서 수집하십시오.</translation>
+    </message>
+    <message>
+        <source>No matching template. Adjust the rectangle or select another template.</source>
+        <translation>일치하는 템플릿이 없습니다. 사각형을 조정하거나 다른 템플릿을 선택하십시오.</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="830"/>
         <source>Shift-click to draw a straight line. Ctrl+Shift-click constrains it horizontally or vertically.</source>
         <translation>Shift+클릭으로 직선을 그립니다. Ctrl+Shift+클릭 시 수평 또는 수직으로 제한됩니다.</translation>
@@ -5244,6 +5300,10 @@ Each margin is capped at half the edit width or height, then limited to the padd
 <context>
     <name>RectPanel</name>
     <message>
+        <source>Manage Templates</source>
+        <translation>템플릿 관리</translation>
+    </message>
+    <message>
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="644"/>
         <source>Dilate</source>
         <translation>확장</translation>
@@ -5311,6 +5371,34 @@ Each margin is capped at half the edit width or height, then limited to the padd
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="654"/>
         <source>Use Existing Mask</source>
         <translation>기존 마스크 사용</translation>
+    </message>
+    <message>
+        <source>Fill with Background Color</source>
+        <translation>배경색으로 채우기</translation>
+    </message>
+    <message>
+        <source>Color Component Mask</source>
+        <translation>색상 성분 마스크</translation>
+    </message>
+    <message>
+        <source>Restore from Template</source>
+        <translation>템플릿으로 복원</translation>
+    </message>
+    <message>
+        <source>Grayscale restored area</source>
+        <translation>복원 영역 흑백 변환</translation>
+    </message>
+    <message>
+        <source>Import Templates</source>
+        <translation>템플릿 가져오기</translation>
+    </message>
+    <message>
+        <source>Export Templates</source>
+        <translation>템플릿 내보내기</translation>
+    </message>
+    <message>
+        <source>Automatic template</source>
+        <translation>템플릿 자동 선택</translation>
     </message>
 </context>
 <context>
@@ -7541,6 +7629,70 @@ qipao,qipao2</translation>
     <message>
         <source>Merging regions: </source>
         <translation>영역 병합: </translation>
+    </message>
+</context>
+
+<context>
+    <name>WatermarkManagerDialog</name>
+    <message>
+        <source>Delete selected samples</source>
+        <translation>선택 샘플 삭제</translation>
+    </message>
+    <message>
+        <source>%1 pending deletion</source>
+        <translation>%1개 삭제 대기</translation>
+    </message>
+    <message>
+        <source>Delete samples</source>
+        <translation>샘플 삭제</translation>
+    </message>
+    <message>
+        <source>Permanently delete %1 selected sample files?</source>
+        <translation>선택한 샘플 파일 %1개를 완전히 삭제하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Watermark Templates</source>
+        <translation>워터마크 템플릿</translation>
+    </message>
+    <message>
+        <source>Select samples of the same mark and assign a group name. Uncheck unsuitable samples to exclude them without deleting the files.</source>
+        <translation>같은 워터마크 샘플을 선택하여 그룹 이름을 지정하십시오. 부적합한 샘플은 체크를 해제하여 파일 삭제 없이 제외할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Group name</source>
+        <translation>그룹 이름</translation>
+    </message>
+    <message>
+        <source>Group selected</source>
+        <translation>선택 항목 그룹화</translation>
+    </message>
+    <message>
+        <source>Ungroup</source>
+        <translation>그룹 해제</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>취소</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>저장</translation>
+    </message>
+    <message>
+        <source>Automatic group</source>
+        <translation>자동 그룹</translation>
+    </message>
+    <message>
+        <source>Samples: %1 enabled / %2 total</source>
+        <translation>샘플: 사용 %1개 / 전체 %2개</translation>
+    </message>
+    <message>
+        <source>Restorable templates: %1</source>
+        <translation>복원 가능 템플릿: %1개</translation>
+    </message>
+    <message>
+        <source>Each group needs matching marks on contrasting backgrounds. Groups with insufficient samples will not appear here.</source>
+        <translation>각 그룹에는 서로 다른 밝기의 배경에 찍힌 동일 워터마크가 필요합니다. 샘플이 부족한 그룹은 표시되지 않습니다.</translation>
     </message>
 </context>
 </TS>

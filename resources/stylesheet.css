@@ -894,11 +894,13 @@ QPushButton#UpdateDialogPrimaryButton:pressed {
     background-color: #187fc3;
 }
 
-QDialog#FontExcludeDialog {
+QDialog#FontExcludeDialog,
+QDialog#WatermarkManagerDialog {
     background-color: transparent;
 }
 
-QFrame#FontExcludeSurface {
+QFrame#FontExcludeSurface,
+QFrame#WatermarkManagerSurface {
     color: @qwidgetForegroundColor;
     background-color: @qwidgetBackgroundColor;
     border: 1px solid @borderColor;
@@ -906,6 +908,8 @@ QFrame#FontExcludeSurface {
 }
 
 QWidget#FontExcludeTitleBar,
+QWidget#WatermarkManagerTitleBar,
+QLabel#WatermarkManagerTitle,
 QLabel#FontExcludeTitle,
 QLabel#FontExcludeListTitle {
     background-color: transparent;
@@ -939,7 +943,8 @@ QLabel#ModuleParamEmptyLabel {
     font-size: 13px;
 }
 
-QLabel#FontExcludeTitle {
+QLabel#FontExcludeTitle,
+QLabel#WatermarkManagerTitle {
     font-size: 18px;
     font-weight: 600;
 }
@@ -966,7 +971,9 @@ QLineEdit#FontExcludeSearch:focus {
 }
 
 QListWidget#FontExcludeAvailableList,
-QListWidget#FontExcludeHiddenList {
+QListWidget#FontExcludeHiddenList,
+QListWidget#WatermarkSamples,
+QListWidget#WatermarkTemplates {
     padding: 4px;
     color: @qwidgetForegroundColor;
     background-color: @emptyContentBackgroundColor;
@@ -989,9 +996,40 @@ QListWidget#FontExcludeHiddenList::item:hover {
 }
 
 QListWidget#FontExcludeAvailableList::item:selected,
-QListWidget#FontExcludeHiddenList::item:selected {
+QListWidget#FontExcludeHiddenList::item:selected,
+QListWidget#WatermarkSamples::item:selected,
+QListWidget#WatermarkTemplates::item:selected {
     color: white;
     background-color: rgb(30, 147, 229);
+}
+
+QListWidget#WatermarkSamples::item,
+QListWidget#WatermarkTemplates::item {
+    padding: 5px 6px;
+    border-radius: 4px;
+}
+QListWidget#WatermarkSamples::item:hover,
+QListWidget#WatermarkTemplates::item:hover {
+    background-color: rgba(30, 147, 229, 20%);
+}
+QListWidget#WatermarkSamples::indicator {
+    width: 13px;
+    height: 13px;
+    border: 1px solid @borderColor;
+    border-radius: 4px;
+    background-color: @transtexteditBackgroundColor;
+}
+QListWidget#WatermarkSamples::indicator:hover {
+    border-color: rgb(30, 147, 229);
+}
+QListWidget#WatermarkSamples::indicator:checked {
+    image: url(resources/icons/checkbox_checked.svg);
+}
+QListWidget#WatermarkSamples::indicator:selected {
+    border-color: white;
+}
+QListWidget#WatermarkSamples::indicator:disabled {
+    background-color: @emptyContentBackgroundColor;
 }
 
 QPushButton#FontExcludeMoveButton {

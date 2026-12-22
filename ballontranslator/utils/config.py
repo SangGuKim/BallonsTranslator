@@ -282,6 +282,7 @@ class DrawPanelConfig(Config):
     rectool_auto: bool = False
     rectool_use_mask: bool = True
     rectool_method: int = 0
+    rectool_template_grayscale: bool = False
     recttool_dilate_ksize: int = 2
     shape_fill_shape: str = 'rectangle'
     shape_fill_color: str = '#ffffff'
@@ -291,6 +292,9 @@ class DrawPanelConfig(Config):
     shape_border_color: str = '#000000'
 
     def __post_init__(self) -> None:
+        if not isinstance(self.rectool_template_grayscale, bool):
+            LOGGER.warning('Discard invalid drawpanel.rectool_template_grayscale config.')
+            self.rectool_template_grayscale = False
         if not isinstance(self.rectool_use_mask, bool):
             LOGGER.warning('Discard invalid drawpanel.rectool_use_mask config.')
             self.rectool_use_mask = True
@@ -329,6 +333,7 @@ class DrawPanelConfig(Config):
             ('magicwand_tolerance', 32, 0, 255),
             ('magicwand_range', 0, -50, 50),
             ('magicwand_fill_mode', 0, 0, 2),
+            ('rectool_method', 0, 0, 5),
         ):
             raw = getattr(self, name)
             try:
@@ -341,7 +346,7 @@ class DrawPanelConfig(Config):
             if not minimum <= value <= maximum or (name == 'inpainter_shape' and value == 3):
                 LOGGER.warning('Discard out-of-range drawpanel.%s %r.', name, raw)
                 value = (
-                    default if name in ('inpainter_shape', 'magicwand_fill_mode')
+                    default if name in ('inpainter_shape', 'magicwand_fill_mode', 'rectool_method')
                     else min(max(value, minimum), maximum)
                 )
             setattr(self, name, value)

@@ -67,6 +67,32 @@ region. For local edits, sample transparency within the tool's original 2.5×
 window independently of the RGB context settings. With **Use mask** enabled,
 the drawn rectangle bounds both RGB context and alpha sampling.
 
+Rectangle **Fill with Background Color** estimates the actual background color
+from the dominant color group on the selection boundary. Nearby colors share
+one group to tolerate compression. It traces external contours of differing
+pixels (ignoring channel differences up to eight levels), fills enclosed regions,
+and applies the ordinary dilation before committing the mask and flat color
+together to image history. This mode requires Use mask and bypasses model inference. **Color Component Mask** fills external
+contours around pixels whose RGB channel range exceeds four levels, applies dilation,
+and submits the resulting mask to the selected inpainter. Rectangle crops use
+exclusive right/bottom bounds so edge pixels are included.
+
+Background filling also collects small colored marks on grayscale backgrounds
+as immutable samples under the project's `assets/watermark_templates` directory.
+**Restore from Template** pairs similarly shaped samples with contrasting
+backgrounds to estimate per-pixel transmission and the composited overlay.
+Select a rectangle around the complete mark at the same scale. Automatic
+selection compares chroma and fits the local background chroma for colored pages;
+the template selector can restrict the candidates.
+Only pixels with a recoverable transmission are inverted. An unmatched
+selection has an empty mask and does not alter the page. The restoration mask
+is not dilated and commits image/mask changes together through drawing history.
+Grayscale restored area converts only pixels in the restoration mask. Export
+and import exchange project samples in a ZIP archive and retain existing samples. The manager stages named groups, sample exclusions, and explicit sample deletions.
+Deletion commits only on confirmed Save and removes the selected sample files. Named groups fit all sufficiently aligned samples at compatible
+scales, and ungrouped samples keep automatic pairing. The ZIP carries group
+names and exclusions with the samples.
+
 Tool/page changes and late worker results must be safe in either order. Discard
 obsolete results without terminating native inference. Preparation completion
 is not necessarily thread completion; preserve the continuation path that waits
