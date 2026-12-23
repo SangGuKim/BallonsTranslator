@@ -123,7 +123,8 @@ names it.
 **Erase Watermark** chooses between filling and restoring per rectangle. A matched
 template locates the mark; `_fill_around_mark()` then fills it if one color
 surrounds the mark and the restored pixels show that color below it, and otherwise
-the restoration is kept. Without a match only a colored mark on a flat neutral
+the restoration is kept, with `_clean_restored_background()` painting only its
+noise where one color dominates. Without a match only a colored mark on a flat neutral
 background is filled. The request keeps both results so that retrying can swap
 them; the retry replaces the last drawing command only while it is still the
 newest one.

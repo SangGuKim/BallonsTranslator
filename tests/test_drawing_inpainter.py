@@ -1044,6 +1044,26 @@ class DrawingInpainterTest(unittest.TestCase):
             self.assertIn('template restoration', controls.template_status.text())
             before = np.abs(stamped.astype(int) - artwork).sum()
             self.assertLess(np.abs(restored.astype(int) - artwork).sum(), before * .1)
+            # Compression noise is cleaned from the paper but not from a line.
+            import cv2
+            lined = np.full_like(flat, 255)
+            cv2.line(lined, (0, 20), (99, 75), (0, 0, 0), 2)
+            encoded = cv2.imencode('.jpg', self._stamped(lined, 0, 1, ink), [cv2.IMWRITE_JPEG_QUALITY, 92])[1]
+            encoded = cv2.imdecode(encoded, cv2.IMREAD_COLOR)
+            controls.template_color_mode.setCurrentIndex(controls.template_color_mode.findData('grayscale'))
+            with patch('ballontranslator.ui.drawingpanel._clean_restored_background',
+                       side_effect=lambda image, mark: (image, np.zeros_like(mark))):
+                noisy = erase(encoded).copy()
+            erase(encoded)
+            controls.template_color_mode.setCurrentIndex(controls.template_color_mode.findData('color'))
+            self.assertIn('template restoration', controls.template_status.text())
+            far = cv2.erode((lined.min(axis=2) == 255).astype(np.uint8), np.ones((17, 17), np.uint8)) > 0
+            far[:22] = far[-22:] = far[:, :16] = far[:, -16:] = False
+            specks = np.count_nonzero(project.inpainted_array[far] != 255)
+            self.assertLess(specks, np.count_nonzero(noisy[far] != 255) * .25)
+            self.assertLess(project.inpainted_array[lined.max(axis=2) == 0].max(), 70)
+            changed = np.any(project.inpainted_array != project.img_array, axis=2)
+            self.assertFalse(np.any(changed & (project.mask_array == 0)))
             # Sparse faint dots around the mark are artwork too.
             dotted = np.full_like(flat, 255)
             dotted[::9, ::9] = 225

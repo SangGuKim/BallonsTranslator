@@ -259,6 +259,46 @@ def _fill_around_mark(image: np.ndarray, mark: np.ndarray,
     return filled, painted.astype(np.uint8) * 255, bool(flat)
 
 
+def _clean_restored_background(restored: np.ndarray, mark: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``restored`` without the noise left on a plain background, and the pixels painted.
+
+    Inverting a compressed mark leaves faint specks. If one color dominates
+    around ``mark``, pixels close to it become that color. Pixels touching a
+    line, and faint tones that darken a whole neighborhood, are artwork.
+
+    >>> image = np.full((40, 40, 3), 255, np.uint8)
+    >>> image[:, 20] = 0
+    >>> image[18, 15] = image[22, 26] = 246
+    >>> mark = np.zeros((40, 40), bool)
+    >>> mark[14:26, 14:28] = True
+    >>> cleaned, painted = _clean_restored_background(image, mark)
+    >>> int(cleaned[18, 15, 0]), int(cleaned[18, 20, 0]), bool(painted[:, 19:22].any())
+    (255, 0, False)
+    """
+    rgb = restored[..., :3]
+    visible = restored[..., 3] != 0 if restored.shape[2] == 4 else np.ones(rgb.shape[:2], dtype=bool)
+
+    def grown(region: np.ndarray, radius: int) -> np.ndarray:
+        size = 2 * radius + 1
+        return cv2.dilate(region.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
+
+    ring = grown(mark, 7) & ~grown(mark, 3) & visible
+    if np.count_nonzero(ring) < 12:
+        return restored, np.zeros_like(mark)
+    color = _dominant_color(rgb[ring])
+    difference = rgb.astype(np.float32) - color
+    distance = np.max(np.abs(difference), axis=2)
+    if np.mean(distance[ring] <= 12) < .6:
+        return restored, np.zeros_like(mark)
+    close = distance <= 16
+    weight = cv2.blur(close.astype(np.float32), (5, 5))
+    tone = np.abs(cv2.blur(difference.mean(axis=2) * close, (5, 5))) / np.maximum(weight, 1e-3)
+    painted = grown(mark, 5) & visible & close & ~grown(~close, 1) & (tone <= 5)
+    cleaned = restored.copy()
+    cleaned[..., :3][painted] = color
+    return cleaned, painted
+
+
 def _fill_unmatched_mark(image: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     """Paint over a colored mark that no template matched, if it lies on a flat neutral color.
 
@@ -2660,6 +2700,10 @@ class DrawingPanel(Widget):
                 selected = mask > 0
                 gray = cv2.cvtColor(restored[..., :3], cv2.COLOR_RGB2GRAY)
                 restored[..., :3][selected] = gray[selected, None]
+            if erasing and inpaint_dict['erase_choice'] == 'restore':
+                # After graying, which already removes the colored part of the noise.
+                restored, painted = _clean_restored_background(restored, mask > 0)
+                mask = np.where(painted, 255, mask).astype(np.uint8)
             command = InpaintUndoCommand(
                 self.canvas, restored, mask, inpaint_dict['inpaint_rect'],
                 merge_existing_mask=True,
