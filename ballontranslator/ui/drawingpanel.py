@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from qtpy.QtCore import Signal, Qt, QPointF, QSize, QSizeF, QLineF, QRectF, QSignalBlocker, QTimer
-from qtpy.QtWidgets import QAbstractSpinBox, QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem, QFileDialog
+from qtpy.QtWidgets import QAbstractSpinBox, QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem, QFileDialog, QMessageBox
 from qtpy.QtGui import QIcon, QPen, QColor, QCursor, QPainter, QPixmap, QBrush, QFontMetrics, QImage, QPolygonF
 
 from collections.abc import Iterator
 from copy import deepcopy
 import os.path as osp
-from typing import Union, Tuple, List
+from typing import TYPE_CHECKING, Union, Tuple, List
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from math import exp, log
@@ -53,6 +53,9 @@ from ballontranslator.utils.shared import CONFIG_COMBOBOX_SHORT, CONFIG_COMBOBOX
 from ballontranslator.utils.logger import logger as LOGGER
 from .drawing_commands import InpaintUndoCommand, StrokeItemUndoCommand, WatermarkSampleUndoCommand, WatermarkScanUndoCommand
 from .text_engine.shape_control import CONTROL_ITEM_DATA_KEY
+
+if TYPE_CHECKING:
+    from .watermark_batch import EraseBatch
 
 INPAINT_BRUSH_COLOR = QColor(127, 0, 127, 127)
 MAX_PEN_SIZE = 1000
@@ -302,6 +305,21 @@ def _clean_restored_background(restored: np.ndarray, mark: np.ndarray) -> tuple[
     cleaned = restored.copy()
     cleaned[..., :3][painted] = color
     return cleaned, painted
+
+
+def _finish_restoration(restored: np.ndarray, mask: np.ndarray, grayscale: bool,
+                        *, clean: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Return restored pixels ready for the page, and the mask of everything replaced."""
+    restored = restored.copy()
+    if grayscale:
+        selected = mask > 0
+        gray = cv2.cvtColor(restored[..., :3], cv2.COLOR_RGB2GRAY)
+        restored[..., :3][selected] = gray[selected, None]
+    if clean:
+        # After graying, which already removes the colored part of the noise.
+        restored, painted = _clean_restored_background(restored, mask > 0)
+        mask = np.where(painted, 255, mask).astype(np.uint8)
+    return restored, mask
 
 
 def _fill_unmatched_mark(image: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
@@ -965,6 +983,8 @@ class RectPanel(Widget):
     inpaint_btn_clicked = Signal()
     template_manage_requested = Signal()
     erase_retry_requested = Signal()
+    erase_all_requested = Signal()
+    erase_all_undo_requested = Signal()
     sample_undo_requested = Signal()
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
@@ -1028,6 +1048,17 @@ class RectPanel(Widget):
             'Undo the last watermark removal and repeat it, switching between background fill and template restoration.'))
         self.erase_retry_btn.setEnabled(False)
         self.erase_retry_btn.clicked.connect(self.erase_retry_requested)
+        self.erase_all_btn = QPushButton(self.tr('Erase on All Pages'))
+        self.erase_all_btn.setToolTip(self.tr(
+            'Search all pages for the watermarks of all colored templates and erase those that match. '
+            'No rectangle is needed.'))
+        self.erase_all_btn.clicked.connect(self.erase_all_requested)
+        self.erase_all_undo_btn = QPushButton(self.tr('Undo Erasing on All Pages'))
+        self.erase_all_undo_btn.setToolTip(self.tr(
+            'Restore the pages as they were before the last run. Available until another project is opened '
+            'or the program is closed.'))
+        self.erase_all_undo_btn.setEnabled(False)
+        self.erase_all_undo_btn.clicked.connect(self.erase_all_undo_requested)
         self.template_manage_btn = QPushButton(self.tr('Manage Templates'))
         self.template_manage_btn.clicked.connect(self.template_manage_requested)
         self.sample_options = Widget(self)
@@ -1126,6 +1157,8 @@ class RectPanel(Widget):
         layout.addWidget(self.sample_options)
         layout.addWidget(self.template_status)
         layout.addWidget(self.erase_retry_btn)
+        layout.addWidget(self.erase_all_btn)
+        layout.addWidget(self.erase_all_undo_btn)
         layout.addWidget(self.template_transform_checker)
         layout.addWidget(self.template_color_mode)
         layout.addWidget(self.template_manage_btn)
@@ -1137,7 +1170,8 @@ class RectPanel(Widget):
     def _sync_template_controls(self) -> None:
         erasing = self.use_mask_checker.isChecked() and self.methodComboBox.currentIndex() == ERASE_WATERMARK_METHOD
         enabled = erasing or (self.use_mask_checker.isChecked() and self.methodComboBox.currentIndex() == 5)
-        self.erase_retry_btn.setVisible(erasing)
+        for button in (self.erase_retry_btn, self.erase_all_btn, self.erase_all_undo_btn):
+            button.setVisible(erasing)
         self.templateComboBox.setVisible(enabled)
         self.template_transform_checker.setVisible(enabled)
         self.template_color_mode.setVisible(enabled)
@@ -1246,6 +1280,7 @@ class DrawingPanel(Widget):
         self._template_search: _TemplateSearch | None = None
         # Undo order and request of the last applied watermark removal.
         self._last_erase: tuple[int, dict] | None = None
+        self._erase_batch: EraseBatch | None = None
         self._template_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='watermark-template-search')
         self.destroyed.connect(
             lambda _obj=None, executor=self._template_executor:
@@ -2746,6 +2781,111 @@ class DrawingPanel(Widget):
         if applied:
             self.inpaintRect(request)
 
+    def erase_all_pages(self) -> None:
+        """Erase template marks on every page. The caller has saved the current page and finished writing."""
+        from .watermark_batch import erase_all_pages
+
+        project = self.canvas.imgtrans_proj
+        status = self.rectPanel.template_status
+        if not project.directory or not project.img_valid:
+            return
+        _, templates = load_watermark_templates(project.directory)
+        if not any(template.colored for template in templates):
+            status.setText(self.tr('No colored template is available. Collect samples first.'))
+            return
+        question = QMessageBox(self.window())
+        question.setIcon(QMessageBox.Icon.Question)
+        question.setWindowTitle(self.tr('Erase on All Pages'))
+        question.setText(self.tr('Search all %1 pages and erase the watermarks that match a template?')
+                         .replace('%1', str(project.num_pages)))
+        question.setInformativeText(self.tr('Pages without a matching watermark are not changed.'))
+        redo = QCheckBox(self.tr('Erase again from the original image where a watermark was already erased'), question)
+        question.setCheckBox(redo)
+        question.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        question.setDefaultButton(QMessageBox.StandardButton.Yes)
+        try:
+            if question.exec_() != QMessageBox.StandardButton.Yes:
+                return
+            again = redo.isChecked()
+        finally:
+            question.deleteLater()
+        self._finish_inpaint()
+        self.canvas.image_edit_mode = ImageEditMode.RectTool
+        batch = erase_all_pages(project, templates, redo=again, color_mode=self.rectPanel.template_color_mode.currentData(),
+                                title=self.tr('Erasing watermarks: '), parent=self.window())
+        for area in batch.pages.get(project.current_img, ()):
+            self.canvas.push_undo_command(InpaintUndoCommand(self.canvas, area.image, area.mask, list(area.rect)))
+        if batch.pages:
+            self._erase_batch = batch
+        self._refresh_erase_all_undo()
+        lines = [self.tr('Watermarks erased on %1 of %2 pages checked.')
+                 .replace('%1', str(len(batch.pages))).replace('%2', str(batch.checked))]
+        if batch.stopped:
+            lines.append(self.tr('Stopped before all pages were checked.'))
+        for text, names in ((self.tr('No watermark found: %1'), batch.missing), (self.tr('Failed: %1'), batch.failed)):
+            if names:
+                lines.append(text.replace('%1', self._short_page_list(names)))
+        if any(project.pages[name] for name in batch.pages if name != project.current_img):
+            lines.append(self.tr('Result images of pages with text update when those pages are saved.'))
+        status.setText('\n'.join(lines))
+
+    @staticmethod
+    def _short_page_list(names: list[str]) -> str:
+        """
+        >>> DrawingPanel._short_page_list([f'{index}.png' for index in range(10)])
+        '0, 1, 2, 3, 4, 5, 6, 7 … (10)'
+        """
+        text = ', '.join(osp.splitext(name)[0] for name in names[:8])
+        return f'{text} … ({len(names)})' if len(names) > 8 else text
+
+    def _refresh_erase_all_undo(self) -> None:
+        if self._erase_batch is not None and self._erase_batch.directory != self.canvas.imgtrans_proj.directory:
+            self._erase_batch = None
+        self.rectPanel.erase_all_undo_btn.setEnabled(self._erase_batch is not None)
+
+    def undo_erase_all_pages(self) -> None:
+        """Take back the last batch. The caller has saved the current page and finished writing."""
+        from .watermark_batch import revert_page, run_batch
+
+        self._refresh_erase_all_undo()
+        batch, project = self._erase_batch, self.canvas.imgtrans_proj
+        if batch is None:
+            return
+        self._finish_inpaint()
+        self.canvas.image_edit_mode = ImageEditMode.RectTool
+        edited: list[str] = []
+        reverted: list[str] = []
+
+        def revert(name: str) -> None:
+            (reverted if revert_page(project, name, batch.pages[name]) else edited).append(name)
+
+        names = [name for name in batch.pages if name != project.current_img and name in project.pages]
+        failed: list[str] = []
+        if names:
+            failed = run_batch(names, revert, self.tr('Restoring pages: '), self.window()).failed
+        current = batch.pages.get(project.current_img)
+        if current:
+            image, mask = project.inpainted_array.copy(), project.mask_array.copy()
+            unchanged = True
+            for area in reversed(current):
+                x1, y1, x2, y2 = area.rect
+                unchanged &= np.array_equal(image[y1:y2, x1:x2], area.image) and np.array_equal(mask[y1:y2, x1:x2], area.mask)
+                image[y1:y2, x1:x2], mask[y1:y2, x1:x2] = area.old_image, area.old_mask
+            if unchanged:
+                for area in reversed(current):
+                    self.canvas.push_undo_command(InpaintUndoCommand(self.canvas, area.old_image, area.old_mask, list(area.rect)))
+            (reverted if unchanged else edited).append(project.current_img)
+        # Stopping midway leaves the rest available for another try.
+        batch.pages = {name: areas for name, areas in batch.pages.items() if name not in reverted and name not in edited}
+        if not batch.pages:
+            self._erase_batch = None
+        self._refresh_erase_all_undo()
+        lines = [self.tr('Pages restored: %1').replace('%1', str(len(reverted)))]
+        for text, pages in ((self.tr('Kept because they were edited afterwards: %1'), edited), (self.tr('Failed: %1'), failed)):
+            if pages:
+                lines.append(text.replace('%1', self._short_page_list(sorted(pages))))
+        self.rectPanel.template_status.setText('\n'.join(lines))
+
     def _start_template_search(self, request: dict, templates: list[WatermarkTemplate], name: str | None) -> bool:
         """Look further for a template that did not match as collected, off the GUI thread."""
         transform = self.rectPanel.template_transform_checker.isChecked()
@@ -2837,7 +2977,7 @@ class DrawingPanel(Widget):
                 self._finish_inpaint()
                 return
         if template_restore:
-            restored = inpaint_dict['template_restored'].copy()
+            restored = inpaint_dict['template_restored']
             erasing = inpaint_dict.get('erase_results') is not None
             color_mode = self.rectPanel.template_color_mode.currentData()
             if erasing and inpaint_dict['erase_choice'] == 'fill':
@@ -2847,14 +2987,8 @@ class DrawingPanel(Widget):
                 project = self.canvas.imgtrans_proj
                 page = project.img_array if project.img_array is not None else project.inpainted_array
                 color_mode = 'color' if _is_color_page(page) else 'grayscale'
-            if color_mode == 'grayscale':
-                selected = mask > 0
-                gray = cv2.cvtColor(restored[..., :3], cv2.COLOR_RGB2GRAY)
-                restored[..., :3][selected] = gray[selected, None]
-            if erasing and inpaint_dict['erase_choice'] == 'restore':
-                # After graying, which already removes the colored part of the noise.
-                restored, painted = _clean_restored_background(restored, mask > 0)
-                mask = np.where(painted, 255, mask).astype(np.uint8)
+            restored, mask = _finish_restoration(restored, mask, color_mode == 'grayscale',
+                                                 clean=erasing and inpaint_dict['erase_choice'] == 'restore')
             command = InpaintUndoCommand(
                 self.canvas, restored, mask, inpaint_dict['inpaint_rect'],
                 merge_existing_mask=True,
@@ -2963,6 +3097,7 @@ class DrawingPanel(Widget):
         self._sync_magic_wand_hover_tracking()
 
     def handle_page_changed(self) -> None:
+        self._refresh_erase_all_undo()
         self._refresh_sample_undo_button()
         self.clear_magic_wand_preview()
         self._finish_inpaint()

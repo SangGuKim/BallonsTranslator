@@ -1224,6 +1224,116 @@ class DrawingInpainterTest(unittest.TestCase):
             self.assertIsNone(self.panel._page_scan)
             self.assertEqual(len(load_watermark_samples(directory)), 4)
 
+    def test_erase_all_pages_applies_matching_templates_and_can_be_taken_back(self) -> None:
+        from ballontranslator.utils.io_utils import imread, imwrite
+        from ballontranslator.utils.watermark_templates import collect_watermark_sample
+
+        marks = {(4, 6): (230, 60, 120), (60, 58): (40, 120, 230)}
+
+        def stamp(page: np.ndarray, place: tuple[int, int]) -> np.ndarray:
+            page = page.astype(np.float32).copy()
+            x, y = place
+            area = page[y:y + 24, x:x + 30]
+            shape = np.ones((24, 30, 1), bool)
+            # The two marks differ in shape as well as in color.
+            shape[6:18, 6:12 if x == 4 else 24] = False
+            area[:] = np.where(shape, area * .6 + np.float32(marks[place]) * .4, area)
+            return np.rint(page).astype(np.uint8)
+
+        rng = np.random.default_rng(2)
+        artwork = [np.repeat(np.where(rng.random((100, 100, 1)) < .3, 0, 255), 3, axis=2).astype(np.uint8) for _ in range(6)]
+        first, second = marks
+        # Page 2 has both marks, page 3 neither, and page 4 colored artwork below one.
+        artwork[4][:] = 255
+        artwork[4][..., 0] = np.linspace(120, 250, 100).astype(np.uint8)
+        placed = [(first,), (second,), (first, second), (), (first,), (second,)]
+        project = self.canvas.imgtrans_proj
+        panel = self.panel
+
+        def edited(name: str) -> tuple[np.ndarray, np.ndarray]:
+            return project.load_inpainted_by_imgname(name), project.load_mask_by_imgname(name)
+
+        def run(redo: bool = False) -> str:
+            def answer(box) -> int:
+                box.checkBox().setChecked(redo)
+                return box.StandardButton.Yes
+            with patch('ballontranslator.ui.drawingpanel.QMessageBox.exec_', answer, create=True):
+                panel.erase_all_pages()
+            return panel.rectPanel.template_status.text()
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(pcfg, 'intermediate_imgsave_ext', '.png'):
+            project.directory = directory
+            for place in marks:
+                for level in (0, 255):
+                    page = stamp(np.full((100, 100, 3), level, np.uint8), place)
+                    mask = (np.any(page != level, axis=2) * 255).astype(np.uint8)
+                    self.assertTrue(collect_watermark_sample(directory, page, np.full(3, level, np.uint8), mask))
+            names = [f'{index}.png' for index in range(6)]
+            pages = []
+            for name, page, places in zip(names, artwork, placed):
+                for place in places:
+                    page = stamp(page, place)
+                pages.append(page)
+                imwrite(os.path.join(directory, name), page, ext='.png')
+            project.pages = {name: [] for name in names}
+            # Text exists on page 1, whose result only the canvas can render.
+            project.pages['1.png'] = [object()]
+            project._pagename2idx = {name: index for index, name in enumerate(names)}
+            project.set_current_img('0.png')
+
+            status = run()
+            self.assertIn('5 of 6', status)
+            self.assertIn('No watermark found: 3', status)
+            self.assertIn('pages with text', status)
+            # The current page changes on the canvas and stays undoable there.
+            self.assertLess(np.abs(project.inpainted_array.astype(int) - artwork[0]).max(), 6)
+            self.assertFalse(os.path.exists(project.get_inpainted_path('0.png')))
+            self.assertFalse(os.path.exists(project.get_inpainted_path('3.png')))
+            for index in (1, 2, 4, 5):
+                image, mask = edited(names[index])
+                self.assertLess(np.abs(image.astype(int) - artwork[index]).max(), 6, index)
+                np.testing.assert_array_equal(image[mask == 0], pages[index][mask == 0])
+            self.assertTrue(os.path.exists(project.get_result_path('2.png')))
+            self.assertFalse(os.path.exists(project.get_result_path('1.png')))
+            # Nothing is left to erase, and the earlier batch can still be taken back.
+            self.assertIn('0 of 6', run())
+            self.assertTrue(panel.rectPanel.erase_all_undo_btn.isEnabled())
+
+            # A page edited since keeps its edits. The others return to the original.
+            image, mask = edited('5.png')
+            image[60:64, 60:64] = 7
+            project.save_inpainted('5.png', image)
+            panel.undo_erase_all_pages()
+            status = panel.rectPanel.template_status.text()
+            self.assertIn('restored: 4', status)
+            self.assertIn('edited afterwards: 5', status)
+            np.testing.assert_array_equal(project.inpainted_array, pages[0])
+            self.assertFalse(project.mask_array.any())
+            for index in (1, 2, 4):
+                image, mask = edited(names[index])
+                np.testing.assert_array_equal(image, pages[index])
+                self.assertFalse(mask.any())
+            np.testing.assert_array_equal(edited('5.png')[0][60:64, 60:64], 7)
+            self.assertFalse(panel.rectPanel.erase_all_undo_btn.isEnabled())
+
+            # Erasing again from the original repairs a poor removal, but keeps
+            # erased text whose mask reaches further.
+            image, mask = pages[1].copy(), np.zeros((100, 100), np.uint8)
+            image[56:84, 58:92], mask[56:84, 58:92] = 90, 255
+            project.save_inpainted('1.png', image)
+            project.save_mask('1.png', mask)
+            image, mask = pages[2].copy(), np.zeros((100, 100), np.uint8)
+            image[20:60, 10:16], mask[20:60, 10:16] = 200, 255
+            project.save_inpainted('2.png', image)
+            project.save_mask('2.png', mask)
+            run(redo=True)
+            image, mask = edited('1.png')
+            self.assertLess(np.abs(image.astype(int) - artwork[1]).max(), 6)
+            np.testing.assert_array_equal(image[mask == 0], pages[1][mask == 0])
+            image, mask = edited('2.png')
+            np.testing.assert_array_equal(image[34:60, 10:16], 200)
+            self.assertTrue(mask[20:60, 10:16].all())
+
     def test_sample_color_mode_recognizes_grayscale_marks_but_not_text(self) -> None:
         from ballontranslator.utils.watermark_templates import load_watermark_samples
         project = self.canvas.imgtrans_proj

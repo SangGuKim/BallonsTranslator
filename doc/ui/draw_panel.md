@@ -139,9 +139,20 @@ background is filled, and only if it lies whole inside the rectangle. The reques
 them; the retry replaces the last drawing command only while it is still the
 newest one.
 
+**Erase on All Pages** (`ui/watermark_batch.py`) applies the same choice to every
+page without a rectangle. `WatermarkLocator` searches whole pages for all colored
+templates and tries places that matched before first; templates without a match
+change nothing. The main window saves the current page and drains the image writer
+before a batch, and a modal progress window keeps the project unchanged while
+workers read and write the other pages. The current page is only computed there and
+changed through ordinary undo commands. Erasing again from the original replaces
+only the mark and earlier masks that end near it, so erased text survives. The last
+batch can be taken back until the project changes; pages edited since are kept.
+
 Restoration first compares chroma as collected, on the GUI thread. If no template
 matches, it rescores the best places on colored backgrounds with the median
-surrounding color, which thin lines cannot shift. Only when that also fails does `match_watermark_contours()` search by the edges a template predicts,
+surrounding color, which thin lines cannot shift, and then compares only fine color
+detail, which soft colored artwork lacks. Only when that also fails does `match_watermark_contours()` search by the edges a template predicts,
 on a worker: grayscale templates always, colored ones when the rotation and size
 option is on. The staged rectangle owns the search; replacing or clearing it
 cancels the search, and a late result for another rectangle is ignored. Grayscale

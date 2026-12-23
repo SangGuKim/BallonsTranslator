@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -23,6 +24,8 @@ MIN_BACKGROUND_CONTRAST = 64
 VARIANT_SCORE = 0.12
 BORROW_SCORE = 0.30
 KIND_SCORE = 0.45
+# Normalized distance up to which a template counts as found on a page.
+MATCH_SCORE = 0.20
 # Group-level settings share management.json with the per-sample entries.
 # Sample names are 64 hex digits, so this key cannot name a sample.
 GROUP_SETTINGS_KEY = '__groups__'
@@ -167,6 +170,28 @@ class WatermarkTemplate:
                     if best is None or candidate < best[0]:
                         best = candidate, (left, top)
         return best
+
+    def locate_outline(self, chroma: np.ndarray) -> tuple[float, tuple[int, int]] | None:
+        """Find the mark by its fine color detail, which soft colored artwork below it lacks."""
+        h, w = self.mask.shape
+        if not self.colored or h > chroma.shape[0] or w > chroma.shape[1]:
+            return None
+
+        def detail(values: np.ndarray) -> np.ndarray:
+            return values - cv2.blur(values, (15, 15))
+
+        padded = cv2.copyMakeBorder(_chroma(self.overlay) * self.mask[..., None], 8, 8, 8, 8, cv2.BORDER_CONSTANT)
+        pattern = np.ascontiguousarray(detail(padded)[8:-8, 8:-8])
+        target = detail(chroma)
+        scores = np.nan_to_num(cv2.matchTemplate(target, pattern, cv2.TM_CCORR_NORMED), nan=0, posinf=0, neginf=0)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        # Compression can hide much of the detail, but nothing else resembles it.
+        others = scores.copy()
+        others[max(0, y - h // 2):y + h // 2 + 1, max(0, x - w // 2):x + w // 2 + 1] = 0
+        if score < .6 or score - float(others.max()) < .15:
+            return None
+        strength = float(np.sum(target[y:y + h, x:x + w] * pattern)) / max(float(np.sum(pattern ** 2)), 1e-6)
+        return (1 - float(score), (x, y)) if .4 < strength < 2 else None
 
     def restore(self, image: np.ndarray, position: tuple[int, int]) -> tuple[np.ndarray, np.ndarray] | None:
         """Invert the compositing model where the aligned template is recoverable."""
@@ -1071,17 +1096,96 @@ def load_watermark_templates(project_dir: str | None) -> tuple[int, list[Waterma
     return len(samples), build_watermark_templates(samples, load_watermark_management(project_dir))
 
 
+class WatermarkLocator:
+    """Locate the marks of several templates on whole pages.
+
+    Marks tend to repeat at the same places, so places that matched before are
+    tried first; only templates without a match there search the whole page.
+    Threads may share a locator.
+    """
+
+    def __init__(self, templates: list[WatermarkTemplate]) -> None:
+        self.templates = [template for template in templates if template.colored]
+        self.places: list[tuple[int, int]] = []
+        self._inked = [self._colored_pixels(_chroma(template.overlay)[template.mask]) for template in self.templates]
+
+    @staticmethod
+    def _colored_pixels(chroma: np.ndarray) -> int:
+        return int(np.count_nonzero(np.abs(chroma).max(axis=-1) > 12))
+
+    def _at_known_places(self, chroma: np.ndarray, template: WatermarkTemplate) -> tuple[float, tuple[int, int]] | None:
+        h, w = template.mask.shape
+        best = None
+        for x, y in tuple(self.places):
+            left, top = max(0, x - 8), max(0, y - 8)
+            result = template.locate(chroma[top:y + h + 8, left:x + w + 8], MATCH_SCORE)
+            if result is not None and (best is None or result[0] < best[0]):
+                best = result[0], (left + result[1][0], top + result[1][1])
+        return best
+
+    def locate(self, image: np.ndarray) -> list[tuple[WatermarkTemplate, tuple[int, int]]]:
+        chroma = _chroma(image)
+        found: list[tuple[WatermarkTemplate, tuple[int, int]]] = []
+        # A page with less color than half of a mark cannot contain it. This
+        # skips the slow search on gray pages that are already clean.
+        available = self._colored_pixels(chroma)
+        possible = [template for template, inked in zip(self.templates, self._inked) if available >= inked / 2]
+        if not possible:
+            return []
+
+        def vacant(template: WatermarkTemplate, result: tuple[float, tuple[int, int]] | None) -> bool:
+            if result is None:
+                return False
+            x, y = result[1]
+            h, w = template.mask.shape
+            return not any(x < left + other.mask.shape[1] // 2 and left < x + w // 2
+                           and y < top + other.mask.shape[0] // 2 and top < y + h // 2
+                           for other, (left, top) in found)
+
+        def take(find: Callable[[WatermarkTemplate], tuple[float, tuple[int, int]] | None]) -> None:
+            def search(template: WatermarkTemplate) -> tuple[float, tuple[int, int]] | None:
+                result = find(template)
+                return result if vacant(template, result) else None
+
+            candidates = {index: search(template) for index, template in enumerate(possible)}
+            while any(candidates.values()):
+                index = min((key for key, value in candidates.items() if value), key=lambda key: candidates[key][0])
+                template, (x, y) = possible[index], candidates[index][1]
+                h, w = template.mask.shape
+                found.append((template, (x, y)))
+                if all(abs(x - left) > 4 or abs(y - top) > 4 for left, top in self.places) and len(self.places) < 32:
+                    self.places.append((x, y))
+                # Hide the mark, so that others can match. On colored artwork the
+                # patch may still resemble a mark, which vacant() rejects.
+                around = np.concatenate([chroma[max(0, y - 3):y, x:x + w].reshape(-1, 2), chroma[y + h:y + h + 3, x:x + w].reshape(-1, 2)])
+                chroma[y:y + h, x:x + w] = np.median(around, axis=0) if len(around) else 0
+                candidates = {key: search(possible[key]) for key, value in candidates.items() if value}
+
+        take(lambda template: self._at_known_places(chroma, template))
+        matched = {id(template) for template, _ in found}
+        take(lambda template: None if id(template) in matched else template.locate(chroma, MATCH_SCORE))
+        if not found:
+            take(lambda template: template.locate(chroma, MATCH_SCORE, recheck=True))
+        matched = {id(template) for template, _ in found}
+        take(lambda template: None if id(template) in matched else template.locate_outline(chroma))
+        return found
+
+
 def restore_watermark(image: np.ndarray, templates: list[WatermarkTemplate], name: str | None = None) -> tuple[str, np.ndarray, np.ndarray] | None:
     if not templates:
         return None
     chroma = _chroma(image)
     best = None
-    # Recheck only if nothing matched, so an ordinary match never changes.
-    for recheck in (False, True):
+    # Look closer only if nothing matched, so an ordinary match never changes.
+    for attempt in ('regular', 'recheck', 'outline'):
         for template in templates:
             if name is not None and template.name != name:
                 continue
-            result = template.locate(chroma, maximum_score=0.35 if name is not None else 0.20, recheck=recheck)
+            if attempt == 'outline':
+                result = template.locate_outline(chroma)
+            else:
+                result = template.locate(chroma, maximum_score=0.35 if name is not None else MATCH_SCORE,
+                                         recheck=attempt == 'recheck')
             if result is not None and (best is None or result[0] < best[0]):
                 best = (*result, template)
         if best is not None:

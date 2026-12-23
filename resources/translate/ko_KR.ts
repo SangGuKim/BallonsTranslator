@@ -1360,6 +1360,62 @@ Delete 키를 누르면 선택한 앵커가 삭제됩니다. Esc 키를 누르�
         <source>Searching pages: %1 of %2. Press Escape to cancel.</source>
         <translation>모든 쪽 검색 중: %1/%2. Esc를 누르면 취소합니다.</translation>
     </message>
+    <message>
+        <source>Erase on All Pages</source>
+        <translation>모든 쪽에서 지우기</translation>
+    </message>
+    <message>
+        <source>Pages without a matching watermark are not changed.</source>
+        <translation>맞는 워터마크가 없는 쪽은 바꾸지 않습니다.</translation>
+    </message>
+    <message>
+        <source>Erase again from the original image where a watermark was already erased</source>
+        <translation>이미 지운 워터마크도 원본 이미지에서 다시 지우기</translation>
+    </message>
+    <message>
+        <source>No colored template is available. Collect samples first.</source>
+        <translation>사용할 수 있는 컬러 템플릿이 없습니다. 먼저 샘플을 수집하십시오.</translation>
+    </message>
+    <message>
+        <source>Erasing watermarks: </source>
+        <translation>워터마크 지우는 중: </translation>
+    </message>
+    <message>
+        <source>Stopped before all pages were checked.</source>
+        <translation>모든 쪽을 확인하기 전에 중지했습니다.</translation>
+    </message>
+    <message>
+        <source>No watermark found: %1</source>
+        <translation>워터마크를 찾지 못한 쪽: %1</translation>
+    </message>
+    <message>
+        <source>Failed: %1</source>
+        <translation>실패한 쪽: %1</translation>
+    </message>
+    <message>
+        <source>Result images of pages with text update when those pages are saved.</source>
+        <translation>텍스트가 있는 쪽의 결과 이미지는 그 쪽을 저장할 때 갱신됩니다.</translation>
+    </message>
+    <message>
+        <source>Kept because they were edited afterwards: %1</source>
+        <translation>이후에 편집해서 그대로 둔 쪽: %1</translation>
+    </message>
+    <message>
+        <source>Search all %1 pages and erase the watermarks that match a template?</source>
+        <translation>%1쪽을 모두 검색해 템플릿과 맞는 워터마크를 지우시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Restoring pages: </source>
+        <translation>쪽 되돌리는 중: </translation>
+    </message>
+    <message>
+        <source>Pages restored: %1</source>
+        <translation>되돌린 쪽: %1개</translation>
+    </message>
+    <message>
+        <source>Watermarks erased on %1 of %2 pages checked.</source>
+        <translation>확인한 %2쪽 중 %1쪽에서 워터마크를 지웠습니다.</translation>
+    </message>
 </context>
 <context>
     <name>EffectDeleteButton</name>
@@ -5639,6 +5695,22 @@ Each margin is capped at half the edit width or height, then limited to the padd
     <message>
         <source>For a colored watermark at the same place on many pages. Draw a rectangle around it on one page. The original images of all pages are searched there, pages without it are skipped, and only the measured result is saved. Earlier samples of the same watermark are excluded, not deleted.</source>
         <translation>여러 쪽의 같은 위치에 있는 컬러 워터마크에 사용합니다. 한 쪽에서 워터마크를 사각형으로 감싸면 모든 쪽의 원본 이미지에서 그 자리를 확인합니다. 워터마크가 없는 쪽은 건너뛰고, 계산한 결과만 저장합니다. 같은 워터마크의 기존 샘플은 삭제하지 않고 제외합니다.</translation>
+    </message>
+    <message>
+        <source>Erase on All Pages</source>
+        <translation>모든 쪽에서 지우기</translation>
+    </message>
+    <message>
+        <source>Search all pages for the watermarks of all colored templates and erase those that match. No rectangle is needed.</source>
+        <translation>모든 쪽에서 컬러 템플릿의 워터마크를 찾아 맞는 것만 지웁니다. 영역을 선택하지 않아도 됩니다.</translation>
+    </message>
+    <message>
+        <source>Undo Erasing on All Pages</source>
+        <translation>모든 쪽 지우기 되돌리기</translation>
+    </message>
+    <message>
+        <source>Restore the pages as they were before the last run. Available until another project is opened or the program is closed.</source>
+        <translation>마지막으로 실행하기 전 상태로 쪽을 되돌립니다. 다른 프로젝트를 열거나 프로그램을 닫기 전까지 사용할 수 있습니다.</translation>
     </message>
 </context>
 <context>

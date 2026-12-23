@@ -545,6 +545,8 @@ class MainWindow(mainwindow_cls):
         self.bottomBar.ocr_selector.llm_profile_changed.connect(self.on_ocr_llm_profile_changed)
         self.drawingPanel.inpainter_config_requested.connect(self.to_drawing_inpaint_config)
         self.llm_profile_selection_changed.connect(self.drawingPanel.refreshInpainterSelection)
+        self.drawingPanel.rectPanel.erase_all_requested.connect(self.on_erase_all_watermarks)
+        self.drawingPanel.rectPanel.erase_all_undo_requested.connect(self.on_undo_erase_all_watermarks)
         for idx, action in enumerate(self.titleBar.moduleVisibilityActions):
             self._set_module_tool_visibility(idx, action.isChecked())
 
@@ -1206,6 +1208,19 @@ class MainWindow(mainwindow_cls):
     def shortcutUnderline(self):
         if self.textPanel.formatpanel.isVisible():
             self.textPanel.formatpanel.formatBtnGroup.underlineBtn.click()
+
+    def _write_pending_pages(self) -> bool:
+        """Save the current page and wait for all image files, before a batch reads and replaces them."""
+        self.conditional_save()
+        return self.imsave_thread.wait_for_saves(self)
+
+    def on_erase_all_watermarks(self) -> None:
+        if self._write_pending_pages():
+            self.drawingPanel.erase_all_pages()
+
+    def on_undo_erase_all_watermarks(self) -> None:
+        if self._write_pending_pages():
+            self.drawingPanel.undo_erase_all_pages()
 
     def on_redo(self):
         self.st_manager.formatpanel.resolve_text_transform_edits_for_history_change()
