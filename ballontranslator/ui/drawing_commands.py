@@ -5,6 +5,7 @@ try:
 except:
     from qtpy.QtGui import QUndoCommand
 
+from copy import deepcopy
 from typing import Union, Tuple, List, Callable
 from uuid import uuid4
 from weakref import WeakMethod
@@ -12,7 +13,7 @@ from itertools import count
 import numpy as np
 from ballontranslator.utils.logger import logger
 from ballontranslator.utils.watermark_templates import (
-    WatermarkSample, save_watermark_sample, delete_watermark_samples,
+    GROUP_SETTINGS_KEY, WatermarkSample, save_watermark_sample, delete_watermark_samples, load_watermark_samples,
     load_watermark_management, save_watermark_management,
 )
 
@@ -106,6 +107,10 @@ class WatermarkSampleUndoCommand(QUndoCommand):
         self.sample_deleted = False
         self.settings = None
 
+    @property
+    def sample_names(self) -> set[str]:
+        return {self.sample.name}
+
     def undo(self) -> None:
         if self.owns_sample and not self.sample_deleted:
             self._remove_sample()
@@ -146,6 +151,62 @@ class WatermarkSampleUndoCommand(QUndoCommand):
         if self.image_command is not None:
             self.image_command.redo()
         self._notify_changed()
+
+
+class WatermarkScanUndoCommand(WatermarkSampleUndoCommand):
+    """Undo the samples measured on all pages together with the exclusions they caused."""
+
+    def __init__(self, project_dir: str, samples: list[WatermarkSample], before: dict[str, dict[str, object]],
+                 after: dict[str, dict[str, object]], changed: Callable[[], None]) -> None:
+        super().__init__(project_dir, samples[0], changed)
+        self.samples = samples
+        self.before = before
+        self.after = after
+
+    @property
+    def sample_names(self) -> set[str]:
+        return {sample.name for sample in self.samples}
+
+    def undo(self) -> None:
+        if not self.sample_deleted:
+            try:
+                present = {sample.name for sample in load_watermark_samples(self.project_dir)}
+                delete_watermark_samples(self.project_dir, self.sample_names & present)
+                self._apply_settings(self.after, self.before)
+            except (OSError, ValueError) as error:
+                logger.warning('Could not undo the watermark scan: %s', error)
+        self._notify_changed()
+
+    def redo(self) -> None:
+        if self.first_redo:
+            self.first_redo = False
+        elif not self.sample_deleted:
+            try:
+                for sample in self.samples:
+                    save_watermark_sample(self.project_dir, sample)
+                self._apply_settings(self.before, self.after)
+            except (OSError, ValueError) as error:
+                logger.warning('Could not restore the watermark scan: %s', error)
+        self._notify_changed()
+
+    def _apply_settings(self, old: dict[str, dict[str, object]], new: dict[str, dict[str, object]]) -> None:
+        """Change only what the scan changed, keeping later edits of other samples and groups."""
+        management = load_watermark_management(self.project_dir)
+
+        def apply(target: dict, previous: dict, wanted: dict) -> None:
+            for key in previous.keys() | wanted.keys():
+                if key != GROUP_SETTINGS_KEY and previous.get(key) != wanted.get(key):
+                    if key in wanted:
+                        target[key] = deepcopy(wanted[key])
+                    else:
+                        target.pop(key, None)
+
+        apply(management, old, new)
+        groups = management.setdefault(GROUP_SETTINGS_KEY, {})
+        apply(groups, old.get(GROUP_SETTINGS_KEY, {}), new.get(GROUP_SETTINGS_KEY, {}))
+        if not groups:
+            management.pop(GROUP_SETTINGS_KEY)
+        save_watermark_management(self.project_dir, management)
 
 
 class RunBlkTransCommand(QUndoCommand):

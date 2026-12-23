@@ -1324,6 +1324,42 @@ Delete 키를 누르면 선택한 앵커가 삭제됩니다. Esc 키를 누르�
         <source>There is no colored mark on a flat background to fill either.</source>
         <translation>배경색으로 채울 만한 단색 배경 위의 컬러 워터마크도 없습니다.</translation>
     </message>
+    <message>
+        <source>Page search canceled.</source>
+        <translation>모든 쪽 검색을 취소했습니다.</translation>
+    </message>
+    <message>
+        <source>The pages could not be searched.</source>
+        <translation>쪽을 검색하지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>No colored watermark was found in the rectangle.</source>
+        <translation>선택한 영역에서 컬러 워터마크를 찾지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>The watermark is too large for a template.</source>
+        <translation>워터마크가 템플릿으로 만들기에는 너무 큽니다.</translation>
+    </message>
+    <message>
+        <source>Too few pages show the watermark at this position: %1 of %2.</source>
+        <translation>이 위치에 워터마크가 있는 쪽이 너무 적습니다: %2쪽 중 %1쪽.</translation>
+    </message>
+    <message>
+        <source>The pages with the watermark are not varied enough. Both bright and dark artwork is needed.</source>
+        <translation>워터마크가 있는 쪽의 밝기가 다양하지 않습니다. 밝은 그림과 어두운 그림이 모두 필요합니다.</translation>
+    </message>
+    <message>
+        <source>Earlier samples excluded: %1</source>
+        <translation>제외한 기존 샘플: %1개</translation>
+    </message>
+    <message>
+        <source>Template created. The watermark was found on %1 of %2 pages checked.</source>
+        <translation>템플릿을 만들었습니다. 확인한 %2쪽 중 %1쪽에서 워터마크를 찾았습니다.</translation>
+    </message>
+    <message>
+        <source>Searching pages: %1 of %2. Press Escape to cancel.</source>
+        <translation>모든 쪽 검색 중: %1/%2. Esc를 누르면 취소합니다.</translation>
+    </message>
 </context>
 <context>
     <name>EffectDeleteButton</name>
@@ -5595,6 +5631,14 @@ Each margin is capped at half the edit width or height, then limited to the padd
     <message>
         <source>Undo the last watermark removal and repeat it, switching between background fill and template restoration.</source>
         <translation>방금 지운 결과를 되돌리고, 배경색 채우기와 템플릿 복원을 바꿔서 다시 지웁니다.</translation>
+    </message>
+    <message>
+        <source>Collect from all pages at this position</source>
+        <translation>이 위치로 모든 쪽에서 수집</translation>
+    </message>
+    <message>
+        <source>For a colored watermark at the same place on many pages. Draw a rectangle around it on one page. The original images of all pages are searched there, pages without it are skipped, and only the measured result is saved. Earlier samples of the same watermark are excluded, not deleted.</source>
+        <translation>여러 쪽의 같은 위치에 있는 컬러 워터마크에 사용합니다. 한 쪽에서 워터마크를 사각형으로 감싸면 모든 쪽의 원본 이미지에서 그 자리를 확인합니다. 워터마크가 없는 쪽은 건너뛰고, 계산한 결과만 저장합니다. 같은 워터마크의 기존 샘플은 삭제하지 않고 제외합니다.</translation>
     </message>
 </context>
 <context>

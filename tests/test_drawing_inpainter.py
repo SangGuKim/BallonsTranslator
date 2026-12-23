@@ -1096,6 +1096,134 @@ class DrawingInpainterTest(unittest.TestCase):
             np.testing.assert_array_equal(project.inpainted_array, stamped)
             self.assertEqual(stack.count(), count)
 
+    @staticmethod
+    def _outlined_mark() -> np.ndarray:
+        """Coverage of a half opaque outlined letter whose inside is clear."""
+        coverage = np.zeros((60, 80, 1), np.float32)
+        coverage[15:45, 20:60] = .5
+        coverage[19:41, 24:56] = 0
+        return coverage
+
+    def test_outlined_mark_keeps_artwork_inside_and_measures_its_opacity(self) -> None:
+        from ballontranslator.utils.watermark_templates import (
+            analyze_watermark_samples, build_watermark_templates, estimate_watermark_opacity, prepare_watermark_sample,
+        )
+        coverage = self._outlined_mark()
+        ink = np.float32((240, 130, 130))
+        rng = np.random.default_rng(3)
+
+        def stamp(page: np.ndarray) -> np.ndarray:
+            return np.rint(page * (1 - coverage) + coverage * ink).astype(np.uint8)
+
+        # Collected masks include the inside. Selections also differ in size.
+        mask = np.zeros((60, 80), np.uint8)
+        mask[15:45, 20:60] = 255
+        samples = [prepare_watermark_sample(stamp(np.full((60, 80, 3), 255, np.float32)), np.full(3, 255, np.uint8), mask)]
+        for index in range(20):
+            page = np.repeat(np.where(rng.random((60, 80, 1)) < .3, 0, 255), 3, axis=2).astype(np.float32)
+            taller = mask.copy()
+            taller[15 - index % 5:45] |= taller[15:16]
+            samples.append(prepare_watermark_sample(stamp(page), None, taller))
+        management = {sample.name: {'group': 'Letter', 'enabled': True} for sample in samples}
+        self.assertAlmostEqual(estimate_watermark_opacity(analyze_watermark_samples(samples, management)).value, 50, delta=1.5)
+        template, = build_watermark_templates(samples, management)
+        artwork = np.repeat(rng.integers(0, 256, (60, 80, 1)), 3, axis=2).astype(np.float32)
+        top = 15 - (template.mask.shape[0] - 30)
+        restored, changed = template.restore(stamp(artwork), (20, top))
+        self.assertFalse(changed[19:41, 24:56].any())
+        self.assertLess(np.abs(restored.astype(int) - artwork).max(), 8)
+
+    def test_fixed_mark_is_measured_from_all_pages_and_replaces_earlier_samples(self) -> None:
+        import time
+        from ballontranslator.utils.io_utils import imwrite
+        from ballontranslator.utils.watermark_templates import (
+            collect_watermark_sample, load_watermark_management, load_watermark_samples, load_watermark_templates,
+            save_watermark_management, watermark_group_opacity,
+        )
+        coverage = self._outlined_mark()
+        ink = np.float32((240, 130, 130))
+        rng = np.random.default_rng(5)
+
+        def stamp(page: np.ndarray) -> np.ndarray:
+            return np.rint(page * (1 - coverage) + coverage * ink).astype(np.uint8)
+
+        def artwork() -> np.ndarray:
+            return np.repeat(np.where(rng.random((60, 80, 1)) < .3, 0, 255), 3, axis=2).astype(np.float32)
+
+        project = self.canvas.imgtrans_proj
+        controls = self.panel.rectPanel
+
+        def scan(pages: list[np.ndarray]) -> str:
+            project.pages = {}
+            for index, page in enumerate(pages):
+                name = f'{index:03d}.png'
+                imwrite(os.path.join(project.directory, name), page, ext='.png')
+                project.pages[name] = []
+            project.img_array = pages[0]
+            project.inpainted_array = pages[0].copy()
+            project.mask_array = np.zeros(pages[0].shape[:2], np.uint8)
+            self.panel.on_end_create_rect(QRectF(5, 5, 70, 50), 0)
+            deadline = time.monotonic() + 30
+            while self.panel._page_scan is not None and time.monotonic() < deadline:
+                self.app.processEvents()
+                time.sleep(.01)
+            self.assertIsNone(self.panel._page_scan)
+            return controls.template_status.text()
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(self.panel, 'isVisible', return_value=True), \
+                patch.object(self.canvas, 'drawMode', return_value=True):
+            project.directory = directory
+            self.panel.rectTool.click()
+            controls.methodComboBox.setCurrentIndex(6)
+            controls.sample_all_pages.setChecked(True)
+            # A sample of the same mark with a wrong manual opacity, and one of another mark.
+            mask = np.zeros((60, 80), np.uint8)
+            mask[15:45, 20:60] = 255
+            flat = np.full((60, 80, 3), 255, np.float32)
+            collect_watermark_sample(directory, stamp(flat), np.full(3, 255, np.uint8), mask)
+            earlier = load_watermark_samples(directory)[0].name
+            other_page = np.full((60, 80, 3), 255, np.uint8)
+            other_page[20:32, 20:32] = (40, 160, 90)
+            collect_watermark_sample(directory, other_page, np.full(3, 255, np.uint8), (other_page[..., 0] < 255).astype(np.uint8) * 255)
+            other = next(sample.name for sample in load_watermark_samples(directory) if sample.name != earlier)
+            original = {earlier: {'group': 'Letter', 'enabled': True}, '__groups__': {'Letter': {'opacity': 27}}}
+            save_watermark_management(directory, original)
+
+            self.assertIn('Too few pages', scan([stamp(artwork()) for _ in range(4)]))
+            self.assertIn('No colored watermark', scan([artwork().astype(np.uint8) for _ in range(4)]))
+            self.assertEqual(len(load_watermark_samples(directory)), 2)
+            self.assertEqual(load_watermark_management(directory), original)
+
+            # Every other page lacks the mark, and no page is purely white or black.
+            status = scan([stamp(artwork()) if index % 2 == 0 else artwork().astype(np.uint8) for index in range(60)])
+            self.assertIn('30 of 60', status)
+            self.assertIn('excluded: 1', status)
+            management = load_watermark_management(directory)
+            self.assertFalse(management[earlier]['enabled'])
+            self.assertTrue(management.get(other, {'enabled': True})['enabled'])
+            self.assertIsNone(watermark_group_opacity(management, 'Letter'))
+            template, = load_watermark_templates(directory)[1]
+            self.assertEqual(template.label, 'Letter')
+            page = artwork()
+            restored, changed = template.restore(stamp(page), (20, 15))
+            self.assertFalse(changed[19:41, 24:56].any())
+            self.assertLess(np.abs(restored.astype(int) - page).max(), 12)
+
+            # One undo reverts the samples and the settings, redo repeats both.
+            self.assertTrue(self.panel.handle_collection_history())
+            self.assertEqual({sample.name for sample in load_watermark_samples(directory)}, {earlier, other})
+            self.assertEqual(load_watermark_management(directory), original)
+            self.assertTrue(self.panel.handle_collection_history(redo=True))
+            self.assertEqual(load_watermark_management(directory), management)
+            self.assertEqual(len(load_watermark_samples(directory)), 4)
+
+            # Escape stops a running scan without saving anything.
+            self.panel._start_page_scan((5, 5, 75, 55))
+            self.assertTrue(self.panel.cancel_sample_selection())
+            self.assertIsNone(self.panel._page_scan)
+            self.assertEqual(len(load_watermark_samples(directory)), 4)
+
     def test_sample_color_mode_recognizes_grayscale_marks_but_not_text(self) -> None:
         from ballontranslator.utils.watermark_templates import load_watermark_samples
         project = self.canvas.imgtrans_proj
@@ -1137,7 +1265,8 @@ class DrawingInpainterTest(unittest.TestCase):
     def test_manual_opacity_restores_from_one_white_sample_in_an_automatic_group(self) -> None:
         from ballontranslator.ui.watermark_manager_dialog import WatermarkManagerDialog
         from ballontranslator.utils.watermark_templates import (
-            _normalize_management, analyze_watermark_samples, collect_watermark_sample, estimate_watermark_opacity,
+            _normalize_management, analyze_watermark_samples, build_watermark_templates, collect_watermark_sample,
+            estimate_watermark_opacity,
             load_watermark_management, load_watermark_samples,
             load_watermark_templates, merged_watermark_groups, restore_watermark, save_watermark_management,
             watermark_group_names, watermark_group_opacity,
@@ -1185,6 +1314,8 @@ class DrawingInpainterTest(unittest.TestCase):
             self.assertEqual(watermark_group_opacity(load_watermark_management(directory), 'Rabbit'), 30)
             templates = load_watermark_templates(directory)[1]
             self.assertEqual([template.sources for template in templates], [(name,)])
+            # Nothing shows yet that the white center is ink, so it counts as clear.
+            self.assertFalse(templates[0].mask[4:8, 4:8].any())
             # A contrasting sample yields a measured value and range, which a
             # manual opacity must not replace.
             self.assertTrue(collect_watermark_sample(directory, stamp(0), np.zeros(3, np.uint8), mask))
@@ -1195,6 +1326,9 @@ class DrawingInpainterTest(unittest.TestCase):
             estimate = estimate_watermark_opacity(analyze_watermark_samples(load_watermark_samples(directory), management))
             self.assertAlmostEqual(estimate.value, 30, delta=.5)
             self.assertLess(estimate.high - estimate.low, 1)
+            # The black sample shows that the center is white ink.
+            management['__groups__']['Rabbit']['opacity'] = 30
+            templates = build_watermark_templates(load_watermark_samples(directory), management)
             for level in (0, 90, 200):
                 page = np.pad(stamp(level), ((10, 10), (10, 10), (0, 0)), constant_values=level)
                 _, restored, _ = restore_watermark(page, templates)

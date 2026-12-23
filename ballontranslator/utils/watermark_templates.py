@@ -562,10 +562,12 @@ def _align(first: WatermarkSample, second: WatermarkSample, maximum_score: float
     a, b = first.image, second.image
     h, w = a.shape[:2]
     bh, bw = b.shape[:2]
-    # A few boundary pixels can differ between the two flat-background masks.
-    if abs(h - bh) > 4 or abs(w - bw) > 4:
+    # Boundary pixels can differ between two selections of the same mark, more
+    # so on a large mark whose faint outline ends in artwork.
+    limit = max(4, min(max(h, bh), max(w, bw)) // 10)
+    if abs(h - bh) > limit or abs(w - bw) > limit:
         return None
-    pad = 6
+    pad = limit + 2
     padded = np.empty((bh + 2 * pad, bw + 2 * pad, 3), np.uint8)
     padded[:] = second.background if second.background is not None else 0
     padded[pad:pad + bh, pad:pad + bw] = b
@@ -747,6 +749,30 @@ def suggest_watermark_group(sample: WatermarkSample, samples: list[WatermarkSamp
     return ''
 
 
+def supersede_watermark_samples(management: dict[str, dict[str, object]], samples: list[WatermarkSample],
+                                measured: tuple[WatermarkSample, ...], group: str) -> tuple[str, set[str]]:
+    """Stage ``measured`` samples in place of the other samples of the same mark.
+
+    The others are excluded, not deleted. Without a ``group``, the samples join
+    the one those belong to. A manual opacity would override what was measured,
+    so the group loses it. Returns the group and the excluded names.
+    """
+    names = {sample.name for sample in measured}
+    replaced = {sample.name for sample in samples
+                if sample.name not in names and management.get(sample.name, {}).get('enabled', True)
+                and any(_align(entry, sample, KIND_SCORE) is not None for entry in measured)}
+    if not group:
+        groups = [str(management.get(name, {}).get('group', '')) for name in sorted(replaced)]
+        group = max(sorted(set(groups) - {''}), key=groups.count, default='')
+    for name in replaced:
+        management.setdefault(name, {'group': '', 'enabled': True})['enabled'] = False
+    for name in names:
+        management[name] = {'group': group, 'enabled': True}
+    if group:
+        set_watermark_group_opacity(management, group, None)
+    return group, replaced
+
+
 def _fit_unknown_background(reference: WatermarkSample,
                             aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]],
                             name: str, label: str) -> WatermarkTemplate | None:
@@ -802,13 +828,78 @@ def _flat_reference(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]
     return pixels, background, mask, tuple(entry[0].name for entry in used)
 
 
-def _fit_manual_opacity(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]], opacity: int,
+def _unknown_background_opacity(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]]) -> OpacityEstimate | None:
+    """Estimate one opacity from a white sample and marks over unknown artwork.
+
+    No artwork is darker than black, so the darkest observations approach the
+    ink's own share. They only tell the opacity if many pixels agree on it.
+    """
+    white = [entry for entry in aligned if entry[0].background is not None and np.min(entry[0].background) >= 252]
+    unknown = [(pixels, valid) for sample, pixels, valid in aligned if sample.background is None]
+    if not white or len(unknown) < 6:
+        return None
+    pixels = np.median([entry[1] for entry in white], axis=0)
+    mask = np.logical_or.reduce([entry[2] for entry in white])
+    contrast = 255 - pixels.min(axis=2)
+    inked = mask & (contrast > 24)
+    if np.count_nonzero(inked) < 32:
+        return None
+    # The border fades out. Only fully covered pixels show the mark's opacity.
+    solid = inked & (contrast >= np.percentile(contrast[inked], 60))
+    brightness = np.stack([np.where(valid[solid], image[solid].mean(axis=1), 255) for image, valid in unknown])
+    # Skip the very darkest values: one misaligned sample, or among many
+    # samples the noise that reaches below the ink's own share.
+    rank = max(1, round(len(unknown) * .04))
+    transmission = (pixels.mean(axis=2)[solid] - np.partition(brightness, rank, axis=0)[rank]) / 255
+    middle, value, high = np.percentile(transmission, (65, 85, 95))
+    if high - middle > .08 or not MIN_MANUAL_OPACITY <= 100 * (1 - value) <= MAX_MANUAL_OPACITY:
+        return None
+    return OpacityEstimate(*(float(100 * (1 - level)) for level in (value, high, middle)))
+
+
+def _see_through(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]], contrast: np.ndarray,
+                 mask: np.ndarray, background: np.ndarray, opacity: float) -> np.ndarray:
+    """Return the masked areas that show no ink on the flat ``background``.
+
+    The inside of an outlined letter looks like the background because nothing
+    covers it. Ink of the background's own color looks the same there, so an
+    area counts as ink only if it also stays bright on other backgrounds.
+    """
+    count, labels = cv2.connectedComponents((mask & (contrast < 6)).astype(np.uint8), connectivity=4)
+    clear = np.zeros(mask.shape, dtype=bool)
+    level = float(background.mean())
+    others = []
+    for sample, pixels, valid in aligned:
+        if sample.background is None or level - float(sample.background.mean()) >= MIN_BACKGROUND_CONTRAST:
+            others.append((None if sample.background is None else float(sample.background.mean()), pixels.mean(axis=2), valid))
+    for index in range(1, count):
+        area = labels == index
+        known, unknown = [], []
+        for flat, brightness, valid in others:
+            if np.any(area & valid):
+                value = float(np.median(brightness[area & valid]))
+                if flat is not None:
+                    known.append(value - flat > opacity * (level - flat) / 2)
+                else:
+                    unknown.append(value)
+        if known:
+            ink = np.mean(known) > .5
+        else:
+            # Ink never gets darker than its own share of the brightness.
+            ink = len(unknown) >= 4 and min(unknown) >= opacity * level - 12 and min(unknown) < level - 32
+        if not ink:
+            clear |= area
+    return clear
+
+
+def _fit_manual_opacity(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]], opacity: float,
                         name: str, label: str) -> WatermarkTemplate | None:
     """Derive the overlay from one flat background and a known, uniform opacity."""
     reference = _flat_reference(aligned)
     if reference is None:
         return None
     pixels, background, mask, used = reference
+    mask = mask & ~_see_through(aligned, np.abs(pixels - background).max(axis=2), mask, background, opacity / 100)
     # Resampled marks fade over about two border pixels. Scale the opacity
     # there by how much weaker the mark shows than right beside it, so the
     # border does not leave an outline on gray artwork.
@@ -849,7 +940,9 @@ def _fit_group(name: str, label: str, samples: list[WatermarkSample],
             known = [entry for entry in aligned if entry[0].background is not None]
             template = _fit_samples(reference, known, name, label) if len(known) >= 2 else None
             if template is None:
-                template = _fit_unknown_background(reference, aligned, name, label)
+                estimate = _unknown_background_opacity(aligned)
+                template = (_fit_manual_opacity(aligned, estimate.value, name, label) if estimate is not None
+                            else _fit_unknown_background(reference, aligned, name, label))
         if template is not None:
             quality = (template.confidence is None, len(aligned), int(np.count_nonzero(template.mask)))
             if best is None or quality > best[0]:
@@ -882,7 +975,8 @@ def refit_watermark_opacity(variants: list[WatermarkVariant], group: str, opacit
 def estimate_watermark_opacity(variants: list[WatermarkVariant]) -> OpacityEstimate | None:
     """Estimate one mark's opacity from its samples, ignoring any manual opacity.
 
-    Contrasting backgrounds determine the opacity. A single flat background
+    Contrasting backgrounds determine the opacity, and so do enough marks over
+    unknown artwork beside a white sample. Otherwise a single flat background
     only bounds it from below: the bound is exact where the ink is zero in some
     channel, such as black ink on white.
     """
@@ -890,7 +984,9 @@ def estimate_watermark_opacity(variants: list[WatermarkVariant]) -> OpacityEstim
     deviating = {name for variant in variants for name in variant.deviating}
     clean = [sample for sample in members if sample.name not in deviating]
     inside = []
-    for variant in variants:
+    levels = [float(sample.background.mean()) for sample in clean if sample.background is not None]
+    contrasting = bool(levels) and max(levels) - min(levels) >= MIN_BACKGROUND_CONTRAST
+    for variant in variants if contrasting else ():
         entries = [sample for sample in variant.samples if sample.name not in deviating]
         template = _fit_entries(variant.kind, '', entries, clean if variant.group else entries, None) if entries else None
         if template is None or template.confidence is not None:
@@ -905,6 +1001,13 @@ def estimate_watermark_opacity(variants: list[WatermarkVariant]) -> OpacityEstim
     flat = [sample for sample in clean if sample.background is not None and sample.background.min() >= MIN_BACKGROUND_CONTRAST]
     if not flat:
         return None
+    reference = max(flat, key=lambda sample: float(sample.background.mean()))
+    aligned = [(reference, reference.image.astype(np.float32), reference.mask)]
+    for sample in clean:
+        if sample is not reference and (result := _align(reference, sample, BORROW_SCORE)) is not None:
+            aligned.append((sample, result[1], result[2]))
+    if (estimate := _unknown_background_opacity(aligned)) is not None:
+        return estimate
     brightest = max(float(sample.background.mean()) for sample in flat)
     bounds = [100 * float(np.percentile(1 - (sample.image / sample.background.astype(np.float32)).min(axis=2)[sample.mask], 98))
               for sample in flat if sample.background.mean() >= brightest - 3]

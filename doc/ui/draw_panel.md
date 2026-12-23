@@ -99,7 +99,10 @@ adjoining artwork; a sample fitted as if artwork were the flat color stains ever
 restoration. **Restore from Template** estimates per-pixel
 transmission and the composited overlay from contrasting known backgrounds, or
 from a white reference and repeated dark observations across unknown grayscale
-backgrounds. Only sufficiently confident estimated pixels can be restored.
+backgrounds. If the fully covered pixels agree on one opacity, it applies to the
+whole mark; otherwise only sufficiently confident estimated pixels can be
+restored. An area that looks like the flat background is transparent, such as the
+inside of an outlined letter, unless it stays bright on other backgrounds.
 Select a rectangle around the complete mark at the same scale. Automatic
 selection compares chroma and fits the local background chroma for colored pages;
 the template selector can restrict the candidates.
@@ -120,12 +123,19 @@ sample suffices. These settings live under the reserved `__groups__` key of
 `management.json` and are carried by the ZIP; enabling one on an automatic group
 names it.
 
+**Collect from all pages at this position** measures a colored mark that repeats at
+one place. `scan_fixed_watermark()` reads the original pages on a worker and skips
+those without the mark. One pure white and one pure black page end the scan early;
+otherwise the bright and dark extremes of all pages are combined. The result is
+stored as an ordinary white and black sample pair. Earlier samples of the mark are
+excluded and the group's manual opacity is cleared; one undo command reverts both.
+
 **Erase Watermark** chooses between filling and restoring per rectangle. A matched
 template locates the mark; `_fill_around_mark()` then fills it if one color
 surrounds the mark and the restored pixels show that color below it, and otherwise
 the restoration is kept, with `_clean_restored_background()` painting only its
 noise where one color dominates. Without a match only a colored mark on a flat neutral
-background is filled. The request keeps both results so that retrying can swap
+background is filled, and only if it lies whole inside the rectangle. The request keeps both results so that retrying can swap
 them; the retry replaces the last drawing command only while it is still the
 newest one.
 

@@ -4,6 +4,9 @@ from qtpy.QtCore import Signal, Qt, QPointF, QSize, QSizeF, QLineF, QRectF, QSig
 from qtpy.QtWidgets import QAbstractSpinBox, QDoubleSpinBox, QGridLayout, QPushButton, QComboBox, QPlainTextEdit, QToolButton, QSizePolicy, QBoxLayout, QCheckBox, QHBoxLayout, QGraphicsView, QSpinBox, QStackedWidget, QVBoxLayout, QLabel, QGraphicsPixmapItem, QGraphicsEllipseItem, QFileDialog
 from qtpy.QtGui import QIcon, QPen, QColor, QCursor, QPainter, QPixmap, QBrush, QFontMetrics, QImage, QPolygonF
 
+from collections.abc import Iterator
+from copy import deepcopy
+import os.path as osp
 from typing import Union, Tuple, List
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
@@ -27,10 +30,12 @@ from ballontranslator.utils.watermark_templates import (
     WatermarkTemplate, store_watermark_sample, prepare_watermark_sample, save_watermark_sample,
     load_watermark_templates, restore_watermark,
     load_watermark_management, load_watermark_samples, suggest_watermark_group,
-    analyze_watermark_samples, watermark_group_names,
+    analyze_watermark_samples, watermark_group_names, supersede_watermark_samples,
     export_watermark_samples, import_watermark_samples, save_watermark_management, delete_watermark_samples,
 )
 from ballontranslator.utils.watermark_matching import ContourMatch, match_watermark_contours
+from ballontranslator.utils.watermark_scan import WatermarkScan, scan_fixed_watermark
+from ballontranslator.utils.io_utils import imread
 from ballontranslator.utils.logger import logger
 from .cursor import magic_wand_cursor
 from .funcmaps import get_maskseg_method
@@ -46,7 +51,7 @@ from ballontranslator.modules.inpaint import is_promptable_inpainter
 from ballontranslator.utils.llm_profiles import LLMProfile, LLM_INPAINT_KEY, profile_by_id
 from ballontranslator.utils.shared import CONFIG_COMBOBOX_SHORT, CONFIG_COMBOBOX_HEIGHT
 from ballontranslator.utils.logger import logger as LOGGER
-from .drawing_commands import InpaintUndoCommand, StrokeItemUndoCommand, WatermarkSampleUndoCommand
+from .drawing_commands import InpaintUndoCommand, StrokeItemUndoCommand, WatermarkSampleUndoCommand, WatermarkScanUndoCommand
 from .text_engine.shape_control import CONTROL_ITEM_DATA_KEY
 
 INPAINT_BRUSH_COLOR = QColor(127, 0, 127, 127)
@@ -309,6 +314,9 @@ def _fill_unmatched_mark(image: np.ndarray) -> tuple[np.ndarray, np.ndarray] | N
     >>> image[14:26, 14:26] = (250, 180, 200)
     >>> bool((_fill_unmatched_mark(image)[0] == 255).all())
     True
+    >>> image[14:26, 30:] = (120, 190, 230)  # A colored drawing continues outside.
+    >>> _fill_unmatched_mark(image) is None
+    True
     """
     rgb = image[..., :3]
     visible = image[..., 3] != 0 if image.shape[2] == 4 else np.ones(rgb.shape[:2], dtype=bool)
@@ -317,6 +325,11 @@ def _fill_unmatched_mark(image: np.ndarray) -> tuple[np.ndarray, np.ndarray] | N
         return None
     mark, flat = _flat_background_mark(rgb, visible, background)
     if not flat or np.count_nonzero(mark) < 8:
+        return None
+    # A mark lies whole inside the rectangle. Color that runs out of it is
+    # artwork, unlike the faint compression noise a tight rectangle cuts.
+    vivid = mark & (np.ptp(rgb, axis=2) > 16)
+    if sum(np.count_nonzero(edge) for edge in (vivid[0], vivid[-1], vivid[:, 0], vivid[:, -1])) >= 6:
         return None
     contrast = np.max(np.abs(rgb[mark].astype(np.int16) - background.astype(np.int16)), axis=1)
     if np.percentile(contrast, 95) > TEXT_CONTRAST:
@@ -340,6 +353,26 @@ class _TemplateSearch:
     future: Future[ContourMatch | None]
     stop: Event
     run_when_found: bool = False
+
+
+@dataclass
+class _PageScan:
+    """A background scan of all pages for a mark at a fixed position."""
+    directory: str
+    group: str
+    total: int
+    future: Future[WatermarkScan | None]
+    stop: Event
+    checked: list[int]
+
+
+def _read_pages(paths: list[str]) -> Iterator[np.ndarray | None]:
+    for path in paths:
+        try:
+            yield imread(path)
+        except Exception as error:
+            LOGGER.warning('Skipping unreadable page %s: %s', path, error)
+            yield None
 
 
 class _BrushThicknessSlider(PaintQSlider):
@@ -1011,6 +1044,11 @@ class RectPanel(Widget):
         self.sample_group.setEditable(True)
         self.sample_group.addItem(self.tr('Automatic group'), '')
         self.sample_group.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.sample_all_pages = QCheckBox(self.tr('Collect from all pages at this position'))
+        self.sample_all_pages.setToolTip(self.tr(
+            'For a colored watermark at the same place on many pages. Draw a rectangle around it on one page. '
+            'The original images of all pages are searched there, pages without it are skipped, and only the '
+            'measured result is saved. Earlier samples of the same watermark are excluded, not deleted.'))
         self.sample_fill = QCheckBox(self.tr('Fill after collecting'))
         self.sample_fill.setToolTip(self.tr('Fill with background after collecting'))
         self.sample_fill.setChecked(pcfg.drawpanel.rectool_sample_fill)
@@ -1031,7 +1069,9 @@ class RectPanel(Widget):
         self.sample_undo = QPushButton(self.tr('Undo Sample Collection'))
         self.sample_undo.clicked.connect(self.sample_undo_requested)
         self.sample_undo.setEnabled(False)
-        for control in (self.sample_source, self.sample_background, self.sample_group, self.sample_color_mode,
+        for control in (self.sample_source, self.sample_background, self.sample_color_mode, self.sample_fill):
+            self.sample_all_pages.toggled.connect(control.setDisabled)
+        for control in (self.sample_all_pages, self.sample_source, self.sample_background, self.sample_group, self.sample_color_mode,
                         self.sample_fill, self.sample_preview, self.sample_undo):
             sample_layout.addWidget(control)
         self.collect_on_fill = QCheckBox(self.tr('Collect watermark sample too'))
@@ -1211,6 +1251,17 @@ class DrawingPanel(Widget):
             lambda _obj=None, executor=self._template_executor:
                 executor.shutdown(wait=False, cancel_futures=True)
         )
+        self._page_scan: _PageScan | None = None
+        self._page_scan_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='watermark-page-scan')
+        # Reading all pages takes seconds, so closing must also stop a running scan.
+        self._page_scan_closing = Event()
+        self.destroyed.connect(
+            lambda _obj=None, executor=self._page_scan_executor, closing=self._page_scan_closing:
+                (closing.set(), executor.shutdown(wait=False, cancel_futures=True))
+        )
+        self._page_scan_timer = QTimer(self)
+        self._page_scan_timer.setInterval(100)
+        self._page_scan_timer.timeout.connect(self._poll_page_scan)
         self._template_search_timer = QTimer(self)
         self._template_search_timer.setInterval(40)
         self._template_search_timer.timeout.connect(self._poll_template_search)
@@ -2107,6 +2158,11 @@ class DrawingPanel(Widget):
                     im = im.copy()
                 self.rect_inpaint_dict = {'img': im, 'inpaint_rect': [x1, y1, x2, y2]}
                 self._update_rect_mask()
+                if collecting and self.rectPanel.sample_all_pages.isChecked():
+                    self._finish_inpaint()
+                    self.canvas.image_edit_mode = ImageEditMode.RectTool
+                    self._start_page_scan((int(x1), int(y1), int(x2), int(y2)))
+                    return
                 if collecting:
                     # Collection happens on mouse release. Keep the last crop
                     # visible in the panel but discard the canvas edit state.
@@ -2174,7 +2230,7 @@ class DrawingPanel(Widget):
                 for stack in (self.canvas.draw_undo_stack, self.sample_undo_stack):
                     for index in range(stack.count()):
                         command = stack.command(index)
-                        if isinstance(command, WatermarkSampleUndoCommand) and command.sample.name in dialog.deleted_names:
+                        if isinstance(command, WatermarkSampleUndoCommand) and command.sample_names & dialog.deleted_names:
                             command.sample_deleted = True
                             if stack is self.sample_undo_stack:
                                 command.setObsolete(True)
@@ -2260,6 +2316,10 @@ class DrawingPanel(Widget):
     def cancel_sample_selection(self) -> bool:
         if not self._is_collecting_sample():
             return False
+        if self._page_scan is not None:
+            self._cancel_page_scan()
+            self.rectPanel.template_status.setText(self.tr('Page search canceled.'))
+            return True
         canceled_drag = self.canvas.cancel_rectangle_creation()
         if not canceled_drag and self.rect_inpaint_dict is None:
             return False
@@ -2442,6 +2502,97 @@ class DrawingPanel(Widget):
         panel.template_status.setText('\n'.join(filter(None, (self.tr('Watermark sample collected.'), background_status,
                                                                fill_status, summary, variant_status))))
         self.canvas.gv.setFocus()
+
+    def _start_page_scan(self, rect: tuple[int, int, int, int]) -> None:
+        """Measure the mark inside ``rect`` from the original images of all pages."""
+        self._cancel_page_scan()
+        project = self.canvas.imgtrans_proj
+        if not project.directory or project.img_array is None:
+            return
+        x1, y1, x2, y2 = rect
+        selected = project.img_array[y1:y2, x1:x2, :3].copy()
+        paths = [osp.join(project.directory, name) for name in project.pages]
+        group = self.rectPanel.sample_group.currentText().strip()
+        stop, closing, checked = Event(), self._page_scan_closing, [0]
+        future = self._page_scan_executor.submit(
+            scan_fixed_watermark, _read_pages(paths), selected, rect,
+            stopped=lambda: stop.is_set() or closing.is_set(), progress=checked.append)
+        self._page_scan = _PageScan(project.directory, '' if group == self.tr('Automatic group') else group,
+                                    len(paths), future, stop, checked)
+        self._page_scan_timer.start()
+        self._poll_page_scan()
+
+    def _cancel_page_scan(self) -> None:
+        self._page_scan_timer.stop()
+        if self._page_scan is not None:
+            self._page_scan.stop.set()
+            self._page_scan.future.cancel()
+            self._page_scan = None
+
+    def _poll_page_scan(self) -> None:
+        scan = self._page_scan
+        if scan is None:
+            return
+        if scan.directory != self.canvas.imgtrans_proj.directory:
+            self._cancel_page_scan()
+            return
+        status = self.rectPanel.template_status
+        if not scan.future.done():
+            status.setText(self.tr('Searching pages: %1 of %2. Press Escape to cancel.')
+                           .replace('%1', str(scan.checked[-1])).replace('%2', str(scan.total)))
+            return
+        self._page_scan = None
+        self._page_scan_timer.stop()
+        try:
+            result = scan.future.result()
+        except Exception:
+            LOGGER.exception('Failed to search the pages for a watermark.')
+            result = None
+        if result is None:
+            status.setText(self.tr('The pages could not be searched.'))
+        elif result.problem:
+            messages = {
+                'color': self.tr('No colored watermark was found in the rectangle.'),
+                'size': self.tr('The watermark is too large for a template.'),
+                'pages': self.tr('Too few pages show the watermark at this position: %1 of %2.'),
+                'contrast': self.tr('The pages with the watermark are not varied enough. Both bright and dark artwork is needed.'),
+            }
+            status.setText(messages[result.problem].replace('%1', str(result.found)).replace('%2', str(result.checked)))
+        else:
+            self._store_page_scan(scan, result)
+
+    def _store_page_scan(self, scan: _PageScan, result: WatermarkScan) -> None:
+        status = self.rectPanel.template_status
+        self._sync_sample_history_project()
+        samples = load_watermark_samples(scan.directory)
+        before = load_watermark_management(scan.directory)
+        after = deepcopy(before)
+        _, replaced = supersede_watermark_samples(after, samples, result.samples, scan.group)
+        present = {sample.name for sample in samples}
+        added = [sample for sample in result.samples if sample.name not in present]
+        if not added:
+            status.setText(self.tr('Identical sample already collected.'))
+            return
+        saved = [sample for sample in added if save_watermark_sample(scan.directory, sample)]
+        try:
+            if len(saved) < len(added):
+                raise OSError('incomplete watermark samples')
+            save_watermark_management(scan.directory, after)
+        except (OSError, ValueError) as error:
+            LOGGER.warning('Could not save the measured watermark: %s', error)
+            # One sample alone, or both beside the earlier ones, would mislead the fit.
+            delete_watermark_samples(scan.directory, {sample.name for sample in saved})
+            status.setText(self.tr('Sample could not be saved.'))
+            return
+        self.sample_undo_stack.push(WatermarkScanUndoCommand(
+            scan.directory, added, before, after, self._watermark_changed))
+        self._refresh_sample_undo_button()
+        self._update_sample_groups()
+        lines = [self.tr('Template created. The watermark was found on %1 of %2 pages checked.')
+                 .replace('%1', str(result.found)).replace('%2', str(result.checked))]
+        if replaced:
+            lines.append(self.tr('Earlier samples excluded: %1').replace('%1', str(len(replaced))))
+        status.setText('\n'.join(lines))
 
     def _update_rect_mask(self) -> None:
         if self._is_collecting_sample():
