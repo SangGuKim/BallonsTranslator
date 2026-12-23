@@ -1369,6 +1369,26 @@ Delete 키를 누르면 선택한 앵커가 삭제됩니다. Esc 키를 누르�
         <translation>맞는 워터마크가 없는 쪽은 바꾸지 않습니다.</translation>
     </message>
     <message>
+        <source>A watermark hides the artwork completely. Select an inpainter without a prompt, such as lama_large_512px, for the Inpaint tool first.</source>
+        <translation>그림을 완전히 가리는 워터마크가 있습니다. 먼저 인페인팅 도구에서 lama_large_512px처럼 프롬프트를 쓰지 않는 모델을 고르세요.</translation>
+    </message>
+    <message>
+        <source>Opaque watermarks are filled on plain backgrounds and inpainted with %1 elsewhere.</source>
+        <translation>불투명한 워터마크는 단색 바탕에서는 배경색으로 채우고, 나머지는 %1(으)로 인페인팅합니다.</translation>
+    </message>
+    <message>
+        <source>Another task is running. Try again when it has finished.</source>
+        <translation>다른 작업이 진행 중입니다. 끝난 뒤 다시 시도하세요.</translation>
+    </message>
+    <message>
+        <source>The inpainting model could not be prepared. No page was changed.</source>
+        <translation>인페인팅 모델을 준비하지 못했습니다. 바뀐 쪽은 없습니다.</translation>
+    </message>
+    <message>
+        <source>Inpainted, please check: %1</source>
+        <translation>인페인팅했으니 확인하세요: %1</translation>
+    </message>
+    <message>
         <source>Erase again from the original image where a watermark was already erased</source>
         <translation>이미 지운 워터마크도 원본 이미지에서 다시 지우기</translation>
     </message>

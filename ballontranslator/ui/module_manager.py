@@ -2115,6 +2115,13 @@ class ModuleManager(QObject):
             lambda: create_info_dialog(self.tr('Selected modules are ready.')),
         )
 
+    def prepare_draw_inpainter(self, on_ready: Callable[[], None], on_failure: Callable[[], None]) -> bool:
+        """Load the drawing inpainter for a batch. Returns False without calling back while other work runs."""
+        if self.imgtrans_thread.isRunning() or self._module_preparation_running():
+            return False
+        self._prepare_modules_then([('inpainter', pcfg.drawpanel.inpainter)], on_ready, on_failure)
+        return True
+
     def check_inpaint_th_finished(self):
         if self.inpaint_thread.isRunning():
             return

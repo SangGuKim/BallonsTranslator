@@ -1224,6 +1224,79 @@ class DrawingInpainterTest(unittest.TestCase):
             self.assertIsNone(self.panel._page_scan)
             self.assertEqual(len(load_watermark_samples(directory)), 4)
 
+    def test_erase_all_pages_fills_and_inpaints_opaque_marks(self) -> None:
+        from ballontranslator.utils.io_utils import imwrite
+        from ballontranslator.utils.watermark_templates import collect_watermark_sample
+
+        shape = np.zeros((14, 60), bool)
+        shape[2:12, 4:56] = True
+        shape[5:9, 10:50:8] = False
+
+        def stamp(page: np.ndarray) -> np.ndarray:
+            page = page.copy()
+            page[20:34, 20:80][shape] = (200, 40, 30)
+            return page
+
+        paper = np.full((120, 160, 3), 255, np.uint8)
+        lined = paper.copy()
+        lined[:, 66:70] = 0
+        artwork = [paper, lined, np.zeros_like(paper), paper]
+        project, panel, manager = self.canvas.imgtrans_proj, self.panel, SimpleNamespace()
+        panel.module_manager = manager
+        calls: list[np.ndarray] = []
+
+        def draw(image: np.ndarray, mask: np.ndarray, **options: object) -> np.ndarray:
+            calls.append(mask.copy())
+            return np.full_like(image, 77)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(pcfg, 'intermediate_imgsave_ext', '.png'), \
+                patch.object(pcfg.drawpanel, 'inpainter', 'lama_large_512px'):
+            project.directory = directory
+            for level in (0, 255):
+                page = stamp(np.full_like(paper, level))
+                self.assertTrue(collect_watermark_sample(directory, page, np.full(3, level, np.uint8),
+                                                         (np.any(page != level, axis=2) * 255).astype(np.uint8)))
+            names = [f'{index}.png' for index in range(4)]
+            pages = [stamp(page) for page in artwork[:3]] + [paper]
+            for name, page in zip(names, pages):
+                imwrite(os.path.join(directory, name), page, ext='.png')
+            project.pages = {name: [] for name in names}
+            project._pagename2idx = {name: index for index, name in enumerate(names)}
+            project.set_current_img('3.png')
+
+            def run(prepare) -> str:
+                with patch('ballontranslator.ui.drawingpanel.QMessageBox.exec_', lambda box: box.StandardButton.Yes, create=True), \
+                        patch.object(manager, 'prepare_draw_inpainter', prepare, create=True), \
+                        patch.object(manager, 'inpainter', SimpleNamespace(inpaint=draw), create=True):
+                    panel.erase_all_pages()
+                return panel.rectPanel.template_status.text()
+
+            # Without a model no page changes, not even those that only need filling.
+            self.assertIn('could not be prepared', run(lambda ready, failed: failed() or True))
+            self.assertIn('Another task', run(lambda ready, failed: False))
+            self.assertFalse(any(os.path.exists(project.get_inpainted_path(name)) for name in names))
+
+            status = run(lambda ready, failed: ready() or True)
+            self.assertIn('3 of 4', status)
+            self.assertIn('please check: 1\n', status)
+            for index in (0, 2):
+                np.testing.assert_array_equal(project.load_inpainted_by_imgname(names[index]), artwork[index])
+            # Only the surroundings of the line reach the model.
+            self.assertEqual(len(calls), 1)
+            image = project.load_inpainted_by_imgname('1.png')
+            np.testing.assert_array_equal(image[:, :46], 255)
+            np.testing.assert_array_equal(image[22:32, 66:70], 77)
+            np.testing.assert_array_equal(image[:16], lined[:16])
+            self.assertTrue(project.load_mask_by_imgname('1.png')[22:32, 24:76].any(axis=0).all())
+
+        with patch.object(pcfg.drawpanel, 'inpainter', 'LLMInpaint'), tempfile.TemporaryDirectory() as directory:
+            project.directory = directory
+            for level in (0, 255):
+                page = stamp(np.full_like(paper, level))
+                collect_watermark_sample(directory, page, np.full(3, level, np.uint8), (np.any(page != level, axis=2) * 255).astype(np.uint8))
+            panel.erase_all_pages()
+            self.assertIn('without a prompt', panel.rectPanel.template_status.text())
+
     def test_erase_all_pages_applies_matching_templates_and_can_be_taken_back(self) -> None:
         from ballontranslator.utils.io_utils import imread, imwrite
         from ballontranslator.utils.watermark_templates import collect_watermark_sample

@@ -149,6 +149,12 @@ changed through ordinary undo commands. Erasing again from the original replaces
 only the mark and earlier masks that end near it, so erased text survives. The last
 batch can be taken back until the project changes; pages edited since are kept.
 
+Nothing below an opaque mark (`WatermarkTemplate.opaque`) can be restored. The batch
+fills it where the surroundings are one color and passes only the parts near other
+artwork to the drawing inpainter, because models leave smudges on plain paper. The
+model is prepared before any page changes, shared by the workers behind a lock, and
+must not need a prompt. Inpainted pages are listed for review.
+
 Restoration first compares chroma as collected, on the GUI thread. If no template
 matches, it rescores the best places on colored backgrounds with the median
 surrounding color, which thin lines cannot shift, and then compares only fine color

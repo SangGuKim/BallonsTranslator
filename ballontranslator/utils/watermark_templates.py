@@ -73,6 +73,11 @@ class WatermarkTemplate:
     def colored(self) -> bool:
         return bool(np.any(self.chroma))
 
+    @property
+    def opaque(self) -> bool:
+        """Whether a good part of the mark hides the artwork completely, so that nothing can be restored there."""
+        return bool(np.mean(self.transmission[self.mask] < .1) >= .15)
+
     def locate(self, chroma: np.ndarray, maximum_score: float, *,
                recheck: bool = False) -> tuple[float, tuple[int, int]] | None:
         """Find the mark by color. ``recheck`` retries the best places on colored backgrounds more carefully."""
@@ -1126,10 +1131,14 @@ class WatermarkLocator:
     def locate(self, image: np.ndarray) -> list[tuple[WatermarkTemplate, tuple[int, int]]]:
         chroma = _chroma(image)
         found: list[tuple[WatermarkTemplate, tuple[int, int]]] = []
-        # A page with less color than half of a mark cannot contain it. This
-        # skips the slow search on gray pages that are already clean.
-        available = self._colored_pixels(chroma)
-        possible = [template for template, inked in zip(self.templates, self._inked) if available >= inked / 2]
+
+        def possible_templates() -> list[WatermarkTemplate]:
+            # A page with less color than half of a mark cannot contain it.
+            # This skips the slow search on gray pages without further marks.
+            available = self._colored_pixels(chroma)
+            return [template for template, inked in zip(self.templates, self._inked) if available >= inked / 2]
+
+        possible = possible_templates()
         if not possible:
             return []
 
@@ -1162,6 +1171,8 @@ class WatermarkLocator:
                 candidates = {key: search(possible[key]) for key, value in candidates.items() if value}
 
         take(lambda template: self._at_known_places(chroma, template))
+        if found:
+            possible = possible_templates()  # Found marks are hidden now.
         matched = {id(template) for template, _ in found}
         take(lambda template: None if id(template) in matched else template.locate(chroma, MATCH_SCORE))
         if not found:

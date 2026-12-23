@@ -1281,6 +1281,8 @@ class DrawingPanel(Widget):
         # Undo order and request of the last applied watermark removal.
         self._last_erase: tuple[int, dict] | None = None
         self._erase_batch: EraseBatch | None = None
+        # Templates and options of a batch that waits for the inpainting model.
+        self._pending_erase: tuple[str, list[WatermarkTemplate], bool] | None = None
         self._template_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='watermark-template-search')
         self.destroyed.connect(
             lambda _obj=None, executor=self._template_executor:
@@ -2783,8 +2785,6 @@ class DrawingPanel(Widget):
 
     def erase_all_pages(self) -> None:
         """Erase template marks on every page. The caller has saved the current page and finished writing."""
-        from .watermark_batch import erase_all_pages
-
         project = self.canvas.imgtrans_proj
         status = self.rectPanel.template_status
         if not project.directory or not project.img_valid:
@@ -2793,12 +2793,22 @@ class DrawingPanel(Widget):
         if not any(template.colored for template in templates):
             status.setText(self.tr('No colored template is available. Collect samples first.'))
             return
+        opaque = any(template.colored and template.opaque for template in templates)
+        if opaque and is_promptable_inpainter(pcfg.drawpanel.inpainter):
+            # Prompted models are slow or paid, and may redraw more than asked.
+            status.setText(self.tr('A watermark hides the artwork completely. Select an inpainter without a prompt, '
+                                   'such as lama_large_512px, for the Inpaint tool first.'))
+            return
         question = QMessageBox(self.window())
         question.setIcon(QMessageBox.Icon.Question)
         question.setWindowTitle(self.tr('Erase on All Pages'))
         question.setText(self.tr('Search all %1 pages and erase the watermarks that match a template?')
                          .replace('%1', str(project.num_pages)))
-        question.setInformativeText(self.tr('Pages without a matching watermark are not changed.'))
+        notes = [self.tr('Pages without a matching watermark are not changed.')]
+        if opaque:
+            notes.append(self.tr('Opaque watermarks are filled on plain backgrounds and inpainted with %1 elsewhere.')
+                         .replace('%1', pcfg.drawpanel.inpainter))
+        question.setInformativeText('\n'.join(notes))
         redo = QCheckBox(self.tr('Erase again from the original image where a watermark was already erased'), question)
         question.setCheckBox(redo)
         question.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
@@ -2809,10 +2819,32 @@ class DrawingPanel(Widget):
             again = redo.isChecked()
         finally:
             question.deleteLater()
+        self._pending_erase = project.directory, templates, again
+        if not opaque:
+            self._run_pending_erase()
+        elif not self.module_manager.prepare_draw_inpainter(self._run_pending_erase, self._cancel_pending_erase):
+            self._pending_erase = None
+            status.setText(self.tr('Another task is running. Try again when it has finished.'))
+
+    def _cancel_pending_erase(self) -> None:
+        self._pending_erase = None
+        self.rectPanel.template_status.setText(self.tr('The inpainting model could not be prepared. No page was changed.'))
+
+    def _run_pending_erase(self) -> None:
+        from .watermark_batch import erase_all_pages
+
+        pending, self._pending_erase = self._pending_erase, None
+        project = self.canvas.imgtrans_proj
+        status = self.rectPanel.template_status
+        if pending is None or pending[0] != project.directory:
+            return
+        _, templates, again = pending
+        opaque = any(template.colored and template.opaque for template in templates)
         self._finish_inpaint()
         self.canvas.image_edit_mode = ImageEditMode.RectTool
         batch = erase_all_pages(project, templates, redo=again, color_mode=self.rectPanel.template_color_mode.currentData(),
-                                title=self.tr('Erasing watermarks: '), parent=self.window())
+                                title=self.tr('Erasing watermarks: '), parent=self.window(),
+                                inpaint=self.module_manager.inpainter.inpaint if opaque else None)
         for area in batch.pages.get(project.current_img, ()):
             self.canvas.push_undo_command(InpaintUndoCommand(self.canvas, area.image, area.mask, list(area.rect)))
         if batch.pages:
@@ -2822,7 +2854,8 @@ class DrawingPanel(Widget):
                  .replace('%1', str(len(batch.pages))).replace('%2', str(batch.checked))]
         if batch.stopped:
             lines.append(self.tr('Stopped before all pages were checked.'))
-        for text, names in ((self.tr('No watermark found: %1'), batch.missing), (self.tr('Failed: %1'), batch.failed)):
+        for text, names in ((self.tr('Inpainted, please check: %1'), batch.inpainted),
+                            (self.tr('No watermark found: %1'), batch.missing), (self.tr('Failed: %1'), batch.failed)):
             if names:
                 lines.append(text.replace('%1', self._short_page_list(names)))
         if any(project.pages[name] for name in batch.pages if name != project.current_img):
