@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
 import tempfile
@@ -16,6 +16,24 @@ from .logger import logger as LOGGER
 # These are small artwork marks, not full-page samples. Bound memory and matching work.
 MAX_TEMPLATE_SIDE = 512
 MIN_BACKGROUND_CONTRAST = 64
+# Normalized chroma distances between aligned samples. Resampled pages shift a
+# mark by a fraction of a pixel, so one mark yields several variants that only
+# align exactly with each other (about 0-0.1) but still resemble the mark's
+# other variants (about 0.2-0.3). Different marks stay far apart (> 0.7).
+VARIANT_SCORE = 0.12
+BORROW_SCORE = 0.30
+KIND_SCORE = 0.45
+# Group-level settings share management.json with the per-sample entries.
+# Sample names are 64 hex digits, so this key cannot name a sample.
+GROUP_SETTINGS_KEY = '__groups__'
+# Pixel levels a sample may stray toward the other backgrounds. JPEG noise on
+# clean samples stays below about 8; artwork under a mark exceeds 40.
+DEVIATION_LEVEL = 24
+# Percent. Restoration skips pixels that transmit less than 8% of the artwork.
+MIN_MANUAL_OPACITY = 5
+MAX_MANUAL_OPACITY = 90
+
+LUMA = np.array([.299, .587, .114], np.float32)
 
 
 def _chroma(img: np.ndarray) -> np.ndarray:
@@ -27,8 +45,13 @@ def _chroma(img: np.ndarray) -> np.ndarray:
 class WatermarkSample:
     name: str
     image: np.ndarray
-    background: np.ndarray
+    background: np.ndarray | None
     mask: np.ndarray
+
+    @property
+    def colored(self) -> bool:
+        """Grayscale samples are stored with exactly equal channels."""
+        return bool(np.any(np.ptp(self.image, axis=2)))
 
 
 @dataclass(frozen=True)
@@ -39,9 +62,20 @@ class WatermarkTemplate:
     overlay: np.ndarray
     mask: np.ndarray
     label: str = ''
+    confidence: np.ndarray | None = None
+    # Names of the samples whose pixels were fitted into this template.
+    sources: tuple[str, ...] = ()
 
-    def locate(self, chroma: np.ndarray, maximum_score: float) -> tuple[float, tuple[int, int]] | None:
+    @property
+    def colored(self) -> bool:
+        return bool(np.any(self.chroma))
+
+    def locate(self, chroma: np.ndarray, maximum_score: float, *,
+               recheck: bool = False) -> tuple[float, tuple[int, int]] | None:
+        """Find the mark by color. ``recheck`` retries the best places on colored backgrounds more carefully."""
         h, w = self.mask.shape
+        if not self.colored:
+            return None  # Only match_watermark_contours() can place gray marks.
         if h > chroma.shape[0] or w > chroma.shape[1]:
             return None
         scores = cv2.matchTemplate(chroma, self.chroma, cv2.TM_SQDIFF_NORMED)
@@ -90,9 +124,49 @@ class WatermarkTemplate:
         adjusted_score, _, adjusted_position, _ = cv2.minMaxLoc(adjusted)
         if adjusted_score < score:
             score, position = adjusted_score, adjusted_position
+        if recheck and score > maximum_score:
+            rechecked = self._recheck(chroma, adjusted)
+            if rechecked is not None and rechecked[0] < score:
+                score, position = rechecked
         if not np.isfinite(score) or score > maximum_score:
             return None
         return float(score), position
+
+    def _recheck(self, chroma: np.ndarray, scores: np.ndarray) -> tuple[float, tuple[int, int]] | None:
+        """Rescore the most promising places with the median color around them.
+
+        ``locate()`` averages the ring around every position, which is fast,
+        but a thin line crossing the ring shifts the average and hides the mark.
+        """
+        h, w = self.mask.shape
+        overlay = _chroma(self.overlay)
+        transmission = self.transmission[..., None]
+        remaining = scores.copy()
+        best = None
+        for _ in range(5):
+            score, _, (x, y), _ = cv2.minMaxLoc(remaining)
+            if not np.isfinite(score):
+                break
+            remaining[max(0, y - 2):y + 3, max(0, x - 2):x + 3] = np.inf
+            for top in range(max(0, y - 1), min(scores.shape[0], y + 2)):
+                for left in range(max(0, x - 1), min(scores.shape[1], x + 2)):
+                    outer = np.zeros(chroma.shape[:2], dtype=bool)
+                    outer[max(0, top - 3):top + h + 3, max(0, left - 3):left + w + 3] = True
+                    outer[top:top + h, left:left + w] = False
+                    if not outer.any():
+                        continue
+                    background = np.median(chroma[outer], axis=0)
+                    if np.max(np.abs(background)) <= 8:
+                        continue
+                    change = overlay - (1 - transmission) * background
+                    signal = float(np.sum(change ** 2))
+                    if signal <= 4 * np.count_nonzero(self.mask):
+                        continue
+                    residual = chroma[top:top + h, left:left + w] - background - change
+                    candidate = float(np.sum(residual ** 2)) / signal
+                    if best is None or candidate < best[0]:
+                        best = candidate, (left, top)
+        return best
 
     def restore(self, image: np.ndarray, position: tuple[int, int]) -> tuple[np.ndarray, np.ndarray] | None:
         """Invert the compositing model where the aligned template is recoverable."""
@@ -101,6 +175,8 @@ class WatermarkTemplate:
         restored = image.copy()
         region = restored[y:y + h, x:x + w, :3]
         recoverable = self.mask & (self.transmission >= 0.08)
+        if self.confidence is not None:
+            recoverable &= self.confidence >= 0.5
         if image.shape[2] == 4:
             recoverable = recoverable & (image[y:y + h, x:x + w, 3] != 0)
         if not np.any(recoverable):
@@ -110,6 +186,14 @@ class WatermarkTemplate:
         mask = np.zeros(image.shape[:2], np.uint8)
         mask[y:y + h, x:x + w][recoverable] = 255
         return restored, mask
+
+
+@dataclass(frozen=True)
+class OpacityEstimate:
+    """Opacity percentages. Without a range, ``value`` is only a lower bound."""
+    value: float
+    low: float | None = None
+    high: float | None = None
 
 
 def _template_directory(project_dir: str | None, *, create: bool = False) -> Path | None:
@@ -124,41 +208,67 @@ def _template_directory(project_dir: str | None, *, create: bool = False) -> Pat
     return folder if folder.is_dir() else None
 
 
-def collect_watermark_sample(project_dir: str | None, image: np.ndarray, background: np.ndarray, mask: np.ndarray) -> bool:
-    """Preserve original composited pixels before the flat fill commits.
+def collect_watermark_sample(project_dir: str | None, image: np.ndarray, background: np.ndarray | None, mask: np.ndarray) -> bool:
+    """Preserve an immutable sample, reporting whether it was newly added."""
+    return store_watermark_sample(project_dir, image, background, mask) is not None
 
-    >>> collect_watermark_sample(None, np.zeros((4, 4, 3), np.uint8), np.zeros(3, np.uint8), np.zeros((4, 4), np.uint8))
-    False
+
+def prepare_watermark_sample(image: np.ndarray, background: np.ndarray | None,
+                             mask: np.ndarray, *, grayscale: bool = False) -> WatermarkSample | None:
+    """Validate and crop a watermark from actual page pixels.
+
+    Grayscale marks look like ordinary text, so callers must request them
+    explicitly, and only a flat background separates them from artwork.
+
+    >>> prepare_watermark_sample(np.zeros((4, 4, 3), np.uint8), None, np.zeros((4, 4), np.uint8)) is None
+    True
     """
     # Chroma is independent of the underlying grayscale background. It also
     # distinguishes a colored stamp from the ordinary black text being erased.
-    if np.ptp(background) > 8 or not mask.any():
-        return False
+    if (background is not None and np.ptp(background) > 8) or not mask.any():
+        return None
     colored = (np.ptp(image[..., :3], axis=2) > 4) & (mask > 0)
-    if np.count_nonzero(colored) < 8:
-        return False
+    if background is None if grayscale else np.count_nonzero(colored) < 8:
+        return None
     x, y, w, h = cv2.boundingRect((mask > 0).astype(np.uint8))
     if min(w, h) < 3 or max(w, h) > MAX_TEMPLATE_SIDE:
-        return False
+        return None
     crop = image[y:y + h, x:x + w]
     if crop.shape[2] == 4 and np.any(crop[..., 3] != 255):
-        return False
+        return None
     rgb = np.ascontiguousarray(crop[..., :3])
     selected = np.ascontiguousarray(mask[y:y + h, x:x + w] > 0)
-    bg = np.asarray(background, dtype=np.uint8)
+    bg = np.asarray(background if background is not None else [], dtype=np.uint8)
+    if grayscale:
+        rgb = np.repeat(np.rint(rgb.astype(np.float32) @ LUMA).astype(np.uint8)[..., None], 3, axis=2)
+        bg = np.full(3, np.rint(bg.astype(np.float32) @ LUMA), np.uint8)
     key = sha256(np.array(rgb.shape, dtype=np.int32).tobytes() + rgb.tobytes() + bg.tobytes() + selected.tobytes()).hexdigest()
+    return WatermarkSample(key, rgb, bg if bg.size else None, selected)
+
+
+def store_watermark_sample(project_dir: str | None, image: np.ndarray, background: np.ndarray | None,
+                           mask: np.ndarray) -> WatermarkSample | None:
+    sample = prepare_watermark_sample(image, background, mask)
+    return sample if sample is not None and save_watermark_sample(project_dir, sample) else None
+
+
+def save_watermark_sample(project_dir: str | None, sample: WatermarkSample) -> bool:
+    """Save a prepared sample under its content-derived name."""
+    if len(sample.name) != 64 or any(char not in '0123456789abcdef' for char in sample.name):
+        raise ValueError('Invalid watermark sample name')
     try:
         folder = _template_directory(project_dir, create=True)
         if folder is None:
             return False
-        path = folder / (key + '.npz')
+        path = folder / (sample.name + '.npz')
         if path.exists():
             return False
         # Files are immutable; only expose a complete sample to a later load.
         with tempfile.NamedTemporaryFile(dir=folder, prefix='.sample-', suffix='.npz', delete=False) as stream:
             temporary = Path(stream.name)
             try:
-                np.savez_compressed(stream, image=rgb, background=bg, mask=selected)
+                np.savez_compressed(stream, image=sample.image, mask=sample.mask,
+                                    background=sample.background if sample.background is not None else np.empty(0, np.uint8))
             except BaseException:
                 stream.close()
                 temporary.unlink(missing_ok=True)
@@ -184,10 +294,10 @@ def _decode_sample(name: str, data: bytes) -> WatermarkSample:
         image, bg, mask = payload['image'], payload['background'], payload['mask']
     if (image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3
             or min(image.shape[:2]) < 3 or max(image.shape[:2]) > MAX_TEMPLATE_SIDE
-            or bg.shape != (3,) or bg.dtype != np.uint8 or mask.shape != image.shape[:2]
-            or mask.dtype != np.bool_ or not mask.any() or np.ptp(bg) > 8):
+            or bg.shape not in ((3,), (0,)) or bg.dtype != np.uint8 or mask.shape != image.shape[:2]
+            or mask.dtype != np.bool_ or not mask.any() or (bg.size and np.ptp(bg) > 8)):
         raise ValueError('invalid sample data')
-    return WatermarkSample(name, image, bg, mask)
+    return WatermarkSample(name, image, bg if bg.size else None, mask)
 
 
 def load_watermark_samples(project_dir: str | None) -> list[WatermarkSample]:
@@ -205,12 +315,119 @@ def load_watermark_samples(project_dir: str | None) -> list[WatermarkSample]:
     return samples
 
 
+def _normalize_group_settings(data: object) -> dict[str, dict[str, bool | int]]:
+    """Keep the valid settings of each named group.
+
+    >>> _normalize_group_settings({'Rabbit': {'merge': True, 'opacity': 30}})
+    {'Rabbit': {'merge': True, 'opacity': 30}}
+    """
+    if not isinstance(data, dict):
+        LOGGER.warning('Ignoring invalid watermark group settings.')
+        return {}
+    normalized = {}
+    for group, values in data.items():
+        if not isinstance(group, str) or not group.strip() or not isinstance(values, dict):
+            LOGGER.warning('Ignoring invalid watermark group setting.')
+            continue
+        settings: dict[str, bool | int] = {}
+        merge = values.get('merge', False)
+        if type(merge) is not bool:
+            LOGGER.warning('Ignoring invalid watermark group merge setting.')
+        elif merge:
+            settings['merge'] = True
+        opacity = values.get('opacity')
+        if type(opacity) is int and MIN_MANUAL_OPACITY <= opacity <= MAX_MANUAL_OPACITY:
+            settings['opacity'] = opacity
+        elif opacity is not None:
+            LOGGER.warning('Ignoring invalid watermark group opacity.')
+        if settings:
+            normalized[group.strip()] = settings
+    return normalized
+
+
+def watermark_group_names(management: dict[str, dict[str, object]]) -> list[str]:
+    return sorted({str(values['group']) for name, values in management.items()
+                   if name != GROUP_SETTINGS_KEY and values.get('group')})
+
+
+def merged_watermark_groups(management: dict[str, dict[str, object]]) -> set[str]:
+    return {group for group, settings in management.get(GROUP_SETTINGS_KEY, {}).items() if settings.get('merge')}
+
+
+def watermark_group_opacity(management: dict[str, dict[str, object]], group: str) -> int | None:
+    """Return the opacity percentage the user set for a named group, if any."""
+    return management.get(GROUP_SETTINGS_KEY, {}).get(group, {}).get('opacity')
+
+
+def _set_group_setting(management: dict[str, dict[str, object]], group: str, key: str, value: bool | int | None) -> None:
+    groups = management.setdefault(GROUP_SETTINGS_KEY, {})
+    settings = groups.setdefault(group, {})
+    if value is None:
+        settings.pop(key, None)
+    else:
+        settings[key] = value
+    if not settings:
+        groups.pop(group)
+    if not groups:
+        management.pop(GROUP_SETTINGS_KEY)
+
+
+def set_watermark_group_merged(management: dict[str, dict[str, object]], group: str, merged: bool) -> None:
+    """Stage whether a named group fits all its variants as one template.
+
+    >>> management = {}
+    >>> set_watermark_group_merged(management, 'Rabbit', True)
+    >>> merged_watermark_groups(management)
+    {'Rabbit'}
+    """
+    _set_group_setting(management, group, 'merge', True if merged else None)
+
+
+def set_watermark_group_opacity(management: dict[str, dict[str, object]], group: str, opacity: int | None) -> None:
+    """Stage a manual opacity percentage, or ``None`` to fit it from the samples.
+
+    >>> management = {}
+    >>> set_watermark_group_opacity(management, 'Rabbit', 30)
+    >>> watermark_group_opacity(management, 'Rabbit')
+    30
+    >>> set_watermark_group_opacity(management, 'Rabbit', None)
+    >>> management
+    {}
+    """
+    _set_group_setting(management, group, 'opacity', opacity)
+
+
+def move_watermark_samples(management: dict[str, dict[str, object]], names: set[str], group: str) -> None:
+    """Assign samples to ``group``, carrying over the settings of a group this empties into it."""
+    previous = {str(management.get(name, {}).get('group', '')) for name in names} - {'', group}
+    for name in names:
+        management.setdefault(name, {'group': '', 'enabled': True})['group'] = group
+    groups = management.get(GROUP_SETTINGS_KEY, {})
+    emptied = previous - set(watermark_group_names(management))
+    if group and group not in groups and len(emptied) == 1 and (settings := groups.get(next(iter(emptied)))):
+        groups[group] = dict(settings)
+    drop_empty_watermark_groups(management)
+
+
+def drop_empty_watermark_groups(management: dict[str, dict[str, object]]) -> None:
+    """Forget the settings of groups whose samples were all moved or deleted."""
+    groups = management.get(GROUP_SETTINGS_KEY, {})
+    for group in set(groups) - set(watermark_group_names(management)):
+        groups.pop(group)
+    if not groups:
+        management.pop(GROUP_SETTINGS_KEY, None)
+
+
 def _normalize_management(data: object) -> dict[str, dict[str, object]]:
     normalized = {}
     if not isinstance(data, dict):
         LOGGER.warning('Ignoring invalid watermark template management data.')
         return normalized
     for name, values in data.items():
+        if name == GROUP_SETTINGS_KEY:
+            if groups := _normalize_group_settings(values):
+                normalized[name] = groups
+            continue
         if not isinstance(name, str) or not isinstance(values, dict):
             LOGGER.warning('Ignoring invalid watermark sample management entry.')
             continue
@@ -288,10 +505,13 @@ def export_watermark_samples(project_dir: str | None, archive_path: str) -> int:
         with zipfile.ZipFile(temporary, 'w', compression=zipfile.ZIP_STORED) as archive:
             management = load_watermark_management(project_dir)
             names = {sample.name for sample in samples}
-            archive.writestr('management.json', json.dumps({name: value for name, value in management.items() if name in names}, ensure_ascii=False))
+            archive.writestr('management.json', json.dumps({name: value for name, value in management.items()
+                                                            if name in names or name == GROUP_SETTINGS_KEY}, ensure_ascii=False))
             for sample in samples:
                 buffer = BytesIO()
-                np.savez_compressed(buffer, image=sample.image, background=sample.background, mask=sample.mask)
+                np.savez_compressed(buffer, image=sample.image,
+                                    background=sample.background if sample.background is not None else np.empty(0, np.uint8),
+                                    mask=sample.mask)
                 archive.writestr(sample.name + '.npz', buffer.getvalue())
         temporary.replace(destination)
     finally:
@@ -329,6 +549,10 @@ def import_watermark_samples(project_dir: str | None, archive_path: str) -> int:
         for name in archive_names & present:
             if name in imported_management and name not in management:
                 management[name] = imported_management[name]
+        # Only merged groups are stored, so an imported merge is added and
+        # never undoes a merge chosen in this project.
+        for group in merged_watermark_groups(imported_management) - merged_watermark_groups(management):
+            set_watermark_group_merged(management, group, True)
         if management != original:
             save_watermark_management(project_dir, management)
     return imported
@@ -343,10 +567,19 @@ def _align(first: WatermarkSample, second: WatermarkSample, maximum_score: float
         return None
     pad = 6
     padded = np.empty((bh + 2 * pad, bw + 2 * pad, 3), np.uint8)
-    padded[:] = second.background
+    padded[:] = second.background if second.background is not None else 0
     padded[pad:pad + bh, pad:pad + bw] = b
-    ac = _chroma(a)
-    scores = cv2.matchTemplate(_chroma(padded), ac, cv2.TM_SQDIFF_NORMED)
+    if first.colored != second.colored:
+        return None
+    if first.colored:
+        scores = cv2.matchTemplate(_chroma(padded), _chroma(a), cv2.TM_SQDIFF_NORMED)
+    else:
+        # Compare how far each pixel departs from its background. Scaling both
+        # to unit energy lets a gray mark match across backgrounds.
+        patterns = [np.abs(pixels[..., 0].astype(np.float32) - float(sample.background[0]))
+                    for pixels, sample in ((padded, second), (a, first))]
+        target, pattern = (values / max(float(np.linalg.norm(values)), 1e-6) for values in patterns)
+        scores = cv2.matchTemplate(target, pattern, cv2.TM_SQDIFF_NORMED)
     score, _, (x, y), _ = cv2.minMaxLoc(scores)
     if not np.isfinite(score) or score > maximum_score:
         return None
@@ -378,73 +611,356 @@ def _fit_samples(reference: WatermarkSample, aligned: list[tuple[WatermarkSample
     mask &= transmission < 0.97
     if not mask.any():
         return None
-    return WatermarkTemplate(name, _chroma(reference.image), transmission, overlay, mask, label)
+    return WatermarkTemplate(name, _chroma(reference.image), transmission, overlay, mask, label,
+                             sources=tuple(sample.name for sample, _, _ in aligned))
 
 
-def _combine(first: WatermarkSample, second: WatermarkSample) -> tuple[float, WatermarkTemplate] | None:
-    if abs(float(first.background.mean()) - float(second.background.mean())) < MIN_BACKGROUND_CONTRAST:
+def _deviating_samples(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]]) -> set[str]:
+    """Name samples that the fit of all the other samples contradicts.
+
+    Artwork under a mark lies between the flat backgrounds, so it pulls a dark
+    sample brighter and a white one darker. Only deviation in that direction
+    counts, which keeps a clean sample from being blamed for a contaminated
+    one with the same background. A sample without another of comparable
+    contrast cannot be checked.
+    """
+    count = len(aligned)
+    if count < 3:
+        return set()
+    backgrounds = np.asarray([sample.background for sample, _, _ in aligned], dtype=np.float32)
+    total_b = backgrounds.sum(axis=0)
+    total_bb = float(np.sum(backgrounds ** 2))
+    summed = np.zeros(aligned[0][1].shape, np.float32)
+    cross = np.zeros(summed.shape[:2], np.float32)
+    mask = np.zeros(summed.shape[:2], bool)
+    for (_, pixels, sample_mask), background in zip(aligned, backgrounds):
+        summed += pixels
+        cross += np.sum(pixels * background, axis=2)
+        mask |= sample_mask
+    brightness = backgrounds.mean(axis=1)
+    deviating = set()
+    for index, ((sample, pixels, sample_mask), background) in enumerate(zip(aligned, backgrounds)):
+        rest_brightness = np.delete(brightness, index)
+        if np.ptp(rest_brightness) < MIN_BACKGROUND_CONTRAST:
+            continue
+        # Leave-one-out fit from the running sums, without refitting.
+        rest_b = total_b - background
+        rest_sum = summed - pixels
+        denominator = total_bb - float(np.sum(background ** 2)) - float(np.sum(rest_b ** 2)) / (count - 1)
+        covariance = (cross - np.sum(pixels * background, axis=2)
+                      - np.sum(rest_sum * rest_b, axis=2) / (count - 1))
+        transmission = np.clip(covariance / denominator, 0, 1)
+        overlay = (rest_sum - transmission[..., None] * rest_b) / (count - 1)
+        visible = mask & sample_mask & (transmission < 0.97)
+        predicted = transmission[..., None] * background + overlay
+        toward = np.sign(rest_brightness.mean() - brightness[index])
+        pulled = np.clip((pixels - predicted).mean(axis=2) * toward, 0, None)[visible]
+        if pulled.size and np.percentile(pulled, 95) > DEVIATION_LEVEL:
+            deviating.add(sample.name)
+    return deviating
+
+
+def _variant_deviating(entries: list[WatermarkSample], members: list[WatermarkSample]) -> tuple[str, ...]:
+    """Check a variant's flat-background samples against every sample of its mark.
+
+    A variant often has one dark sample, which nothing inside it can
+    contradict, so the check aligns the whole mark onto one of its samples.
+    """
+    reference = next((sample for sample in entries if sample.background is not None), None)
+    if reference is None:
+        return ()
+    aligned = [(reference, reference.image.astype(np.float32), reference.mask)]
+    for sample in members:
+        if sample is not reference and sample.background is not None:
+            result = _align(reference, sample, BORROW_SCORE)
+            if result is not None:
+                aligned.append((sample, result[1], result[2]))
+    deviating = _deviating_samples(aligned)
+    return tuple(sample.name for sample in entries if sample.name in deviating)
+
+
+@dataclass(frozen=True)
+class WatermarkVariant:
+    """Enabled samples of one mark that align exactly, and their fitted template.
+
+    ``group`` is the user's group name, or empty for a mark detected
+    automatically. ``kind`` identifies the mark in either case.
+    """
+    group: str
+    kind: str
+    samples: tuple[WatermarkSample, ...]
+    template: WatermarkTemplate | None
+    # Flat-background samples that the mark's other samples contradict,
+    # typically artwork recorded as a flat color. Reported, still fitted.
+    deviating: tuple[str, ...] = ()
+
+
+def _alignment_scores(samples: list[WatermarkSample]) -> dict[tuple[int, int], float]:
+    scores = {}
+    for i, first in enumerate(samples):
+        for j in range(i + 1, len(samples)):
+            result = _align(first, samples[j], KIND_SCORE)
+            if result is not None:
+                scores[i, j] = result[0]
+    return scores
+
+
+def _clusters(count: int, scores: dict[tuple[int, int], float], threshold: float) -> list[list[int]]:
+    """Single-linkage clusters, so samples chained by close matches stay together.
+
+    >>> _clusters(4, {(0, 1): .05, (1, 2): .08, (2, 3): .5}, .12)
+    [[0, 1, 2], [3]]
+    """
+    parent = list(range(count))
+
+    def root(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for (first, second), score in scores.items():
+        if score <= threshold:
+            parent[max(root(first), root(second))] = min(root(first), root(second))
+    clusters: dict[int, list[int]] = {}
+    for index in range(count):
+        clusters.setdefault(root(index), []).append(index)
+    return list(clusters.values())
+
+
+def suggest_watermark_group(sample: WatermarkSample, samples: list[WatermarkSample],
+                            management: dict[str, dict[str, object]]) -> str:
+    """Find a uniquely matching named group for a newly collected sample."""
+    matches: dict[str, float] = {}
+    for other in samples:
+        settings = management.get(other.name, {})
+        group = settings.get('group')
+        if not group or not settings.get('enabled', True) or sample.name == other.name:
+            continue
+        alignment = _align(other, sample, KIND_SCORE)
+        if alignment is not None:
+            group = str(group)
+            matches[group] = min(matches.get(group, 1.0), alignment[0])
+    ordered = sorted(matches, key=matches.get)
+    if ordered and (len(ordered) == 1 or matches[ordered[1]] - matches[ordered[0]] > 0.03):
+        return ordered[0]
+    return ''
+
+
+def _fit_unknown_background(reference: WatermarkSample,
+                            aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]],
+                            name: str, label: str) -> WatermarkTemplate | None:
+    """Estimate transmission from repeated dark observations under a white reference."""
+    used = [sample.name for sample, _, _ in aligned
+            if sample.background is None or np.min(sample.background) >= 252]
+    white = [pixels for sample, pixels, _ in aligned
+             if sample.background is not None and np.min(sample.background) >= 252]
+    unknown = [(pixels, mask) for sample, pixels, mask in aligned if sample.background is None]
+    if not white or len(unknown) < 2:
         return None
-    alignment = _align(first, second, 0.12)
-    if alignment is None:
+    white_image = np.median(white, axis=0).astype(np.float32)
+    # A near-white reference differs by at most three levels from pure white.
+    dark = np.zeros(reference.mask.shape, np.float32)
+    second = np.zeros_like(dark)
+    light = np.ones_like(dark)
+    count = np.zeros(reference.mask.shape, np.int32)
+    upper = np.clip(white_image.min(axis=2) / 255, 0, 1)
+    for pixels, valid in unknown:
+        difference = white_image - pixels
+        mean = difference.mean(axis=2)
+        valid = valid & (np.ptp(difference, axis=2) <= 12) & (mean >= -8) & (mean <= upper * 255 + 8)
+        observed = np.where(valid, np.clip(mean / 255, 0, upper), 0)
+        second = np.maximum(second, np.minimum(dark, observed))
+        dark = np.maximum(dark, observed)
+        light = np.minimum(light, np.where(valid, observed, 1))
+        count += valid
+    transmission = np.minimum(dark, upper)
+    overlay = white_image - transmission[..., None] * 255
+    spread = upper - transmission
+    bounded_confidence = np.clip(1 - spread / 0.25, 0, 1)
+    # Broad variation and repeated dark observations are evidence of black
+    # background even when the overlay itself has no near-zero RGB channel.
+    statistical_confidence = np.clip((dark - light - .2) / .35, 0, 1) * np.clip((count - 2) / 4, 0, 1)
+    repeated = (dark - second <= 0.08) & (count >= 2)
+    confidence = np.where(repeated, np.maximum(bounded_confidence, statistical_confidence), 0).astype(np.float32)
+    mask = reference.mask & (transmission < 0.97) & (transmission >= 0.08)
+    if not np.any(mask & (confidence >= 0.5)):
         return None
-    score, pixels, mask = alignment
-    template = _fit_samples(first, [(first, first.image.astype(np.float32), first.mask), (second, pixels, mask)], first.name[:8] + '-' + second.name[:8])
-    return (score, template) if template is not None else None
+    return WatermarkTemplate(name, _chroma(white_image), transmission, overlay, mask, label, confidence, tuple(used))
 
 
-def _fit_group(group: str, samples: list[WatermarkSample]) -> WatermarkTemplate | None:
+def _flat_reference(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]]
+                    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, tuple[str, ...]] | None:
+    """Combine the samples on the brightest flat background: pixels, background, mask, names."""
+    known = [entry for entry in aligned if entry[0].background is not None]
+    if not known:
+        return None
+    background = max((sample.background for sample, _, _ in known), key=lambda color: float(color.mean())).astype(np.float32)
+    used = [entry for entry in known if np.max(np.abs(entry[0].background - background)) <= 3]
+    pixels = np.median([entry[1] for entry in used], axis=0).astype(np.float32)
+    mask = np.logical_or.reduce([entry[2] for entry in used])
+    return pixels, background, mask, tuple(entry[0].name for entry in used)
+
+
+def _fit_manual_opacity(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]], opacity: int,
+                        name: str, label: str) -> WatermarkTemplate | None:
+    """Derive the overlay from one flat background and a known, uniform opacity."""
+    reference = _flat_reference(aligned)
+    if reference is None:
+        return None
+    pixels, background, mask, used = reference
+    # Resampled marks fade over about two border pixels. Scale the opacity
+    # there by how much weaker the mark shows than right beside it, so the
+    # border does not leave an outline on gray artwork.
+    contrast = np.where(mask, np.abs(pixels - background).max(axis=2), 0).astype(np.float32)
+    nearby = cv2.dilate(contrast, np.ones((7, 7), np.uint8))
+    distance = cv2.distanceTransform(np.pad(mask, 1).astype(np.uint8), cv2.DIST_L2, 5)[1:-1, 1:-1]
+    coverage = np.where(distance < 2.2, contrast / np.maximum(nearby, 1), 1)
+    transmission = 1 - opacity / 100 * coverage
+    # The ink itself must stay within 0-255. Skip a limit whose background is
+    # so close to it that sample noise would dominate the quotient.
+    for limit, room in ((pixels, background), (255 - pixels, 255 - background)):
+        if room.min() >= MIN_BACKGROUND_CONTRAST:
+            transmission = np.minimum(transmission, (limit / room).min(axis=2))
+    transmission = np.clip(transmission, 0, 1).astype(np.float32)
+    mask = mask & (transmission < 0.97)
+    if not mask.any():
+        return None
+    overlay = pixels - transmission[..., None] * background
+    return WatermarkTemplate(name, _chroma(pixels), transmission, overlay, mask, label, sources=used)
+
+
+def _fit_group(name: str, label: str, samples: list[WatermarkSample],
+               references: list[WatermarkSample], opacity: int | None = None) -> WatermarkTemplate | None:
+    """Fit a template in the pixel grid of one of ``references`` from ``samples``."""
     best = None
-    for reference in samples:
+    for reference in sorted(references, key=lambda entry: -float(entry.background.mean()) if entry.background is not None else 1):
         aligned = [(reference, reference.image.astype(np.float32), reference.mask)]
         for sample in samples:
             if sample is reference:
                 continue
-            result = _align(reference, sample, 0.30)
+            result = _align(reference, sample, BORROW_SCORE)
             if result is not None:
                 _, pixels, mask = result
                 aligned.append((sample, pixels, mask))
-        template = _fit_samples(reference, aligned, 'group-' + sha256(group.encode('utf-8')).hexdigest()[:16], group)
-        if template is not None and (best is None or len(aligned) > best[0]):
-            best = len(aligned), template
+        if opacity is not None:
+            template = _fit_manual_opacity(aligned, opacity, name, label)
+        else:
+            known = [entry for entry in aligned if entry[0].background is not None]
+            template = _fit_samples(reference, known, name, label) if len(known) >= 2 else None
+            if template is None:
+                template = _fit_unknown_background(reference, aligned, name, label)
+        if template is not None:
+            quality = (template.confidence is None, len(aligned), int(np.count_nonzero(template.mask)))
+            if best is None or quality > best[0]:
+                best = quality, template
+            if len(aligned) == len(samples) and (template.confidence is None or reference.background is not None):
+                break
     return best[1] if best is not None else None
 
 
-def build_watermark_templates(samples: list[WatermarkSample], management: dict[str, dict[str, object]]) -> list[WatermarkTemplate]:
-    """Fit explicitly grouped marks and automatically pair ungrouped samples."""
-    groups: dict[str, list[WatermarkSample]] = {}
+def _fit_entries(name: str, label: str, entries: list[WatermarkSample], members: list[WatermarkSample],
+                 opacity: int | None) -> WatermarkTemplate | None:
+    """Fit one variant, borrowing from ``members`` only when its own samples are not enough."""
+    template = _fit_group(name, label, entries, entries, opacity)
+    if template is None and len(entries) < len(members):
+        template = _fit_group(name, label, members, entries, opacity)
+    return template
+
+
+def refit_watermark_opacity(variants: list[WatermarkVariant], group: str, opacity: int) -> list[WatermarkVariant]:
+    """Refit only a named group's templates for a new manual opacity.
+
+    Opacity does not affect how samples are split, so this skips the pairwise
+    alignment of a full analysis and can follow a slider.
+    """
+    members = [sample for variant in variants if variant.group == group for sample in variant.samples]
+    return [replace(variant, template=_fit_entries(variant.kind, group, list(variant.samples), members, opacity))
+            if variant.group == group else variant for variant in variants]
+
+
+def estimate_watermark_opacity(variants: list[WatermarkVariant]) -> OpacityEstimate | None:
+    """Estimate one mark's opacity from its samples, ignoring any manual opacity.
+
+    Contrasting backgrounds determine the opacity. A single flat background
+    only bounds it from below: the bound is exact where the ink is zero in some
+    channel, such as black ink on white.
+    """
+    members = [sample for variant in variants for sample in variant.samples]
+    deviating = {name for variant in variants for name in variant.deviating}
+    clean = [sample for sample in members if sample.name not in deviating]
+    inside = []
+    for variant in variants:
+        entries = [sample for sample in variant.samples if sample.name not in deviating]
+        template = _fit_entries(variant.kind, '', entries, clean if variant.group else entries, None) if entries else None
+        if template is None or template.confidence is not None:
+            continue
+        # The border fades out, so only the interior shows the mark's opacity.
+        interior = cv2.erode(np.pad(template.mask, 1).astype(np.uint8), np.ones((5, 5), np.uint8))[1:-1, 1:-1] > 0
+        if interior.any():
+            inside.append(100 * (1 - template.transmission[interior]))
+    if inside:
+        low, middle, high = np.percentile(np.concatenate(inside), (10, 50, 90))
+        return OpacityEstimate(float(middle), float(low), float(high))
+    flat = [sample for sample in clean if sample.background is not None and sample.background.min() >= MIN_BACKGROUND_CONTRAST]
+    if not flat:
+        return None
+    brightest = max(float(sample.background.mean()) for sample in flat)
+    bounds = [100 * float(np.percentile(1 - (sample.image / sample.background.astype(np.float32)).min(axis=2)[sample.mask], 98))
+              for sample in flat if sample.background.mean() >= brightest - 3]
+    return OpacityEstimate(float(np.median(bounds)))
+
+
+def analyze_watermark_samples(samples: list[WatermarkSample],
+                              management: dict[str, dict[str, object]]) -> list[WatermarkVariant]:
+    """Split enabled samples into marks and exactly aligned variants, fitting each variant.
+
+    Named groups come first in name order, then detected marks by sample count.
+    """
+    named: dict[str, list[WatermarkSample]] = {}
     ungrouped = []
     for sample in samples:
         settings = management.get(sample.name, {})
         if not settings.get('enabled', True):
             continue
-        group = settings.get('group', '')
-        if group:
-            groups.setdefault(str(group), []).append(sample)
-        else:
-            ungrouped.append(sample)
-    grouped = [template for group, entries in sorted(groups.items()) if (template := _fit_group(group, entries)) is not None]
-    samples = ungrouped
-    pairs: list[tuple[float, WatermarkTemplate]] = []
-    for i, first in enumerate(samples):
-        best = None
-        for second in samples[i + 1:]:
-            result = _combine(first, second)
-            if result is not None and (best is None or result[0] < best[0]):
-                best = result
-        if best is None:
+        group = str(settings.get('group', '') or '')
+        (named.setdefault(group, []) if group else ungrouped).append(sample)
+    kinds = [(group, group, members) for group, members in sorted(named.items())]
+    detected = []
+    for cluster in _clusters(len(ungrouped), _alignment_scores(ungrouped), KIND_SCORE):
+        members = [ungrouped[index] for index in cluster]
+        detected.append(('', 'auto-' + min(sample.name for sample in members)[:8], members))
+    kinds += sorted(detected, key=lambda entry: (-len(entry[2]), entry[1]))
+    merged = merged_watermark_groups(management)
+    variants = []
+    for group, kind, members in kinds:
+        opacity = watermark_group_opacity(management, group) if group else None
+        if group in merged:
+            # One template per mark. Restoration is slightly less exact for a
+            # variant that had a template of its own, but covers every variant.
+            template = _fit_group('group-' + sha256(group.encode('utf-8')).hexdigest()[:16], group, members, members, opacity)
+            variants.append(WatermarkVariant(group, kind, tuple(members), template,
+                                             _variant_deviating(members, members)))
             continue
-        score, template = best
-        for index, (prior_score, prior) in enumerate(pairs):
-            if prior.chroma.shape != template.chroma.shape:
-                continue
-            similarity = cv2.matchTemplate(prior.chroma, template.chroma, cv2.TM_SQDIFF_NORMED)[0, 0]
-            if similarity <= 0.04:
-                if score < prior_score:
-                    pairs[index] = best
-                break
-        else:
-            pairs.append(best)
-    return grouped + [template for _, template in pairs]
+        clusters = [[members[index] for index in cluster]
+                    for cluster in _clusters(len(members), _alignment_scores(members), VARIANT_SCORE)]
+        clusters.sort(key=lambda entries: (-len(entries), min(sample.name for sample in entries)))
+        prefix = 'group-' + sha256(group.encode('utf-8')).hexdigest()[:16] if group else kind
+        for index, entries in enumerate(clusters):
+            suffix = f'-{index + 1}' if len(clusters) > 1 else ''
+            label = group + (f' #{index + 1}' if suffix else '') if group else ''
+            # Naming a group asserts that its variants show the same mark, so a
+            # variant without enough contrast may borrow its siblings' samples.
+            template = _fit_entries(prefix + suffix, label, entries, members if group else entries, opacity)
+            variants.append(WatermarkVariant(group, kind, tuple(entries), template,
+                                             _variant_deviating(entries, members)))
+    return variants
+
+
+def build_watermark_templates(samples: list[WatermarkSample], management: dict[str, dict[str, object]]) -> list[WatermarkTemplate]:
+    """Fit one template for every variant that has enough contrasting samples."""
+    return [variant.template for variant in analyze_watermark_samples(samples, management)
+            if variant.template is not None]
 
 
 def load_watermark_templates(project_dir: str | None) -> tuple[int, list[WatermarkTemplate]]:
@@ -457,12 +973,16 @@ def restore_watermark(image: np.ndarray, templates: list[WatermarkTemplate], nam
         return None
     chroma = _chroma(image)
     best = None
-    for template in templates:
-        if name is not None and template.name != name:
-            continue
-        result = template.locate(chroma, maximum_score=0.35 if name is not None else 0.20)
-        if result is not None and (best is None or result[0] < best[0]):
-            best = (*result, template)
+    # Recheck only if nothing matched, so an ordinary match never changes.
+    for recheck in (False, True):
+        for template in templates:
+            if name is not None and template.name != name:
+                continue
+            result = template.locate(chroma, maximum_score=0.35 if name is not None else 0.20, recheck=recheck)
+            if result is not None and (best is None or result[0] < best[0]):
+                best = (*result, template)
+        if best is not None:
+            break
     if best is None:
         return None
     _, position, template = best
@@ -470,3 +990,25 @@ def restore_watermark(image: np.ndarray, templates: list[WatermarkTemplate], nam
     if restored is None:
         return None
     return template.name, *restored
+
+
+def restore_watermark_sample(template: WatermarkTemplate, sample: WatermarkSample) -> np.ndarray | None:
+    """Preview a template on a collected sample, whose crop has no surroundings to match against."""
+    pad = 6
+    color = [int(channel) for channel in sample.background] if sample.background is not None else [0, 0, 0]
+    padded = cv2.copyMakeBorder(sample.image, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=color)
+    if any(size > limit for size, limit in zip(template.mask.shape, padded.shape)):
+        return None
+    if template.colored != sample.colored:
+        return None
+    if template.colored:
+        target, pattern = _chroma(padded), template.chroma
+    else:
+        level = float(sample.background[0])
+        target = np.abs(padded[..., 0].astype(np.float32) - level)
+        pattern = np.where(template.mask, np.abs(template.overlay[..., 0] - level * (1 - template.transmission)), 0).astype(np.float32)
+    score, _, position, _ = cv2.minMaxLoc(cv2.matchTemplate(target, pattern, cv2.TM_SQDIFF_NORMED))
+    if not np.isfinite(score) or score > BORROW_SCORE:
+        return None
+    result = template.restore(padded, position)
+    return result[0][pad:-pad, pad:-pad] if result is not None else None

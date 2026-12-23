@@ -5,14 +5,24 @@ try:
 except:
     from qtpy.QtGui import QUndoCommand
 
-from typing import Union, Tuple, List
+from typing import Union, Tuple, List, Callable
 from uuid import uuid4
+from weakref import WeakMethod
+from itertools import count
 import numpy as np
 from ballontranslator.utils.logger import logger
+from ballontranslator.utils.watermark_templates import (
+    WatermarkSample, save_watermark_sample, delete_watermark_samples,
+    load_watermark_management, save_watermark_management,
+)
 
 from .image_edit import ImageEditMode, PixmapItem, DrawingLayer, StrokeImgItem
 from .canvas import Canvas, TextBlkItem
 from .text_engine.editing.widgets import TransPairWidget
+
+# Page edits and collected samples live on separate stacks, and undo picks the
+# newer command. Windows clocks tick every 15 ms, so timestamps could tie.
+_command_order = count()
 
 
 class StrokeItemUndoCommand(QUndoCommand):
@@ -43,6 +53,7 @@ class StrokeItemUndoCommand(QUndoCommand):
 class InpaintUndoCommand(QUndoCommand):
     def __init__(self, canvas: Canvas, inpainted: np.ndarray, mask: np.ndarray, inpaint_rect: List[int], merge_existing_mask=False):
         super().__init__()
+        self.order = next(_command_order)
         self.canvas = canvas
         img_array = self.canvas.imgtrans_proj.inpainted_array
         mask_array = self.canvas.imgtrans_proj.mask_array
@@ -76,6 +87,65 @@ class InpaintUndoCommand(QUndoCommand):
         img_view[:] = self.undo_img
         mask_view[:] = self.undo_mask
         self.canvas.updateLayers()
+
+
+class WatermarkSampleUndoCommand(QUndoCommand):
+    """Undo a newly stored sample and its optional page edit together."""
+
+    def __init__(self, project_dir: str, sample: WatermarkSample, changed: Callable[[], None],
+                 image_command: InpaintUndoCommand | None = None, *, owns_sample: bool = True) -> None:
+        super().__init__()
+        self.owns_sample = owns_sample
+        self.project_dir = project_dir
+        self.order = next(_command_order)
+        self.sample = sample
+        self.changed = WeakMethod(changed)
+        self.image_command = image_command
+        self.first_redo = True
+        self.removed = False
+        self.sample_deleted = False
+        self.settings = None
+
+    def undo(self) -> None:
+        if self.owns_sample and not self.sample_deleted:
+            self._remove_sample()
+        if self.image_command is not None:
+            self.image_command.undo()
+        self._notify_changed()
+
+    def _notify_changed(self) -> None:
+        callback = self.changed()
+        if callback is not None:
+            callback()
+
+    def _remove_sample(self) -> None:
+        try:
+            management = load_watermark_management(self.project_dir)
+            delete_watermark_samples(self.project_dir, {self.sample.name})
+            self.removed = True
+            self.settings = management.pop(self.sample.name, None)
+            if self.settings is not None:
+                save_watermark_management(self.project_dir, management)
+        except (OSError, ValueError) as error:
+            logger.warning('Could not undo watermark sample: %s', error)
+
+    def redo(self) -> None:
+        if self.first_redo:
+            self.first_redo = False
+        elif self.owns_sample and self.removed and not self.sample_deleted:
+            if not save_watermark_sample(self.project_dir, self.sample):
+                self.sample_deleted = True
+            elif self.settings is not None:
+                try:
+                    management = load_watermark_management(self.project_dir)
+                    management[self.sample.name] = self.settings
+                    save_watermark_management(self.project_dir, management)
+                except (OSError, ValueError) as error:
+                    logger.warning('Could not restore sample group: %s', error)
+            self.removed = False
+        if self.image_command is not None:
+            self.image_command.redo()
+        self._notify_changed()
 
 
 class RunBlkTransCommand(QUndoCommand):

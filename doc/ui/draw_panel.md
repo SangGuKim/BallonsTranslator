@@ -83,21 +83,63 @@ contours around pixels whose RGB channel range exceeds four levels, applies dila
 and submits the resulting mask to the selected inpainter. Rectangle crops use
 exclusive right/bottom bounds so edge pixels are included.
 
-Background filling also collects small colored marks on grayscale backgrounds
+Background filling can collect small colored marks on grayscale backgrounds
 as immutable samples under the project's `assets/watermark_templates` directory.
-**Restore from Template** pairs similarly shaped samples with contrasting
-backgrounds to estimate per-pixel transmission and the composited overlay.
+**Collect Template Sample** saves a rectangle from the original or edited page
+on mouse release, with optional flat-background filling, including previously
+collected samples. Escape cancels an unfinished drag; subsequent drags collect
+more samples without locking the rectangle tool. Right-button dragging restores
+the original image and clears the selected mask through page drawing history. Sample-only commands use project-scoped
+history that survives page changes; collection with filling shares one page drawing
+undo command. Collection mode routes Undo and Redo to the latest applicable
+collection command without editing a different page. Samples retain
+whether their background is known. Automatic detection records a known background
+only when the rectangle border off the mark is that color and the mark absorbed no
+adjoining artwork; a sample fitted as if artwork were the flat color stains every
+restoration. **Restore from Template** estimates per-pixel
+transmission and the composited overlay from contrasting known backgrounds, or
+from a white reference and repeated dark observations across unknown grayscale
+backgrounds. Only sufficiently confident estimated pixels can be restored.
 Select a rectangle around the complete mark at the same scale. Automatic
 selection compares chroma and fits the local background chroma for colored pages;
 the template selector can restrict the candidates.
 Only pixels with a recoverable transmission are inverted. An unmatched
 selection has an empty mask and does not alter the page. The restoration mask
 is not dilated and commits image/mask changes together through drawing history.
-Grayscale restored area converts only pixels in the restoration mask. Export
+The restored color mode affects only pixels in the restoration mask; automatic
+judges the untouched source page, not the rectangle. Export
 and import exchange project samples in a ZIP archive and retain existing samples. The manager stages named groups, sample exclusions, and explicit sample deletions.
-Deletion commits only on confirmed Save and removes the selected sample files. Named groups fit all sufficiently aligned samples at compatible
-scales, and ungrouped samples keep automatic pairing. The ZIP carries group
-names and exclusions with the samples.
+Deletion commits only on confirmed Save and removes the selected sample files.
+`analyze_watermark_samples()` owns grouping: a named group, or for ungrouped
+samples a detected mark, splits into variants of exactly aligned samples, since
+JPEG chroma blocks render one mark differently by its position on the page. Each variant fits its
+own template and records the samples it used; in a named group a variant lacking
+contrast may borrow its siblings' samples. A named group can instead merge all its
+variants into one template, or fix the mark's opacity so that one flat-background
+sample suffices. These settings live under the reserved `__groups__` key of
+`management.json` and are carried by the ZIP; enabling one on an automatic group
+names it.
+
+**Erase Watermark** chooses between filling and restoring per rectangle. A matched
+template locates the mark; `_fill_around_mark()` then fills it if one color
+surrounds the mark and the restored pixels show that color below it, and otherwise
+the restoration is kept. Without a match only a colored mark on a flat neutral
+background is filled. The request keeps both results so that retrying can swap
+them; the retry replaces the last drawing command only while it is still the
+newest one.
+
+Restoration first compares chroma as collected, on the GUI thread. If no template
+matches, it rescores the best places on colored backgrounds with the median
+surrounding color, which thin lines cannot shift. Only when that also fails does `match_watermark_contours()` search by the edges a template predicts,
+on a worker: grayscale templates always, colored ones when the rotation and size
+option is on. The staged rectangle owns the search; replacing or clearing it
+cancels the search, and a late result for another rectangle is ignored. Grayscale
+samples need a flat background. The automatic watermark color judges the mark's own
+pixels and refuses nearly opaque ones, which are usually text. The manager lists marks and variants
+and shows each variant's fitted appearance, opacity, confidence, used samples,
+and what to collect next. It flags as Mismatch a flat-background sample that the
+mark's other samples contradict, checked across all variants of the mark; flagged
+samples are still fitted until unchecked. The ZIP carries group names and exclusions with the samples.
 
 Tool/page changes and late worker results must be safe in either order. Discard
 obsolete results without terminating native inference. Preparation completion

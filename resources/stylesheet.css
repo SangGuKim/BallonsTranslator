@@ -973,7 +973,7 @@ QLineEdit#FontExcludeSearch:focus {
 QListWidget#FontExcludeAvailableList,
 QListWidget#FontExcludeHiddenList,
 QListWidget#WatermarkSamples,
-QListWidget#WatermarkTemplates {
+QListWidget#WatermarkGroups {
     padding: 4px;
     color: @qwidgetForegroundColor;
     background-color: @emptyContentBackgroundColor;
@@ -998,19 +998,30 @@ QListWidget#FontExcludeHiddenList::item:hover {
 QListWidget#FontExcludeAvailableList::item:selected,
 QListWidget#FontExcludeHiddenList::item:selected,
 QListWidget#WatermarkSamples::item:selected,
-QListWidget#WatermarkTemplates::item:selected {
+QListWidget#WatermarkGroups::item:selected {
     color: white;
     background-color: rgb(30, 147, 229);
 }
 
 QListWidget#WatermarkSamples::item,
-QListWidget#WatermarkTemplates::item {
+QListWidget#WatermarkGroups::item {
     padding: 5px 6px;
     border-radius: 4px;
 }
 QListWidget#WatermarkSamples::item:hover,
-QListWidget#WatermarkTemplates::item:hover {
+QListWidget#WatermarkGroups::item:hover {
     background-color: rgba(30, 147, 229, 20%);
+}
+QLabel#WatermarkDetailTitle {
+    font-size: 15px;
+    font-weight: 600;
+}
+QLabel#WatermarkPreview {
+    color: @qwidgetForegroundColor;
+    background-color: @emptyContentBackgroundColor;
+    border: 1px solid @borderColor;
+    border-radius: 6px;
+    font-size: 12px;
 }
 QListWidget#WatermarkSamples::indicator {
     width: 13px;

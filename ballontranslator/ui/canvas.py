@@ -1068,6 +1068,16 @@ class Canvas(QGraphicsScene):
             self.txtblkShapeControl.hideControls()
         self.txtblkShapeControl.show()
 
+    def cancel_rectangle_creation(self) -> bool:
+        if not self.creating_normal_rect or not self.creating_textblock:
+            return False
+        self.creating_textblock = False
+        self.create_block_origin = None
+        self.txtblkShapeControl.setContrastOutline(False)
+        self.txtblkShapeControl.hide()
+        self.txtblkShapeControl.showControls()
+        return True
+
     def endCreateTextblock(self, btn: int = 0) -> bool:
         self.creating_textblock = False
         self.txtblkShapeControl.setContrastOutline(False)

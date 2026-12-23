@@ -316,6 +316,7 @@ class DrawingInpainterTest(unittest.TestCase):
         np.testing.assert_array_equal(project.inpainted_array, image)
 
     def test_background_fill_collects_and_restores_a_translucent_template(self) -> None:
+        from ballontranslator.ui.image_edit import ImageEditMode
         project = self.canvas.imgtrans_proj
         self.panel.rectTool.click()
         controls = self.panel.rectPanel
@@ -378,7 +379,37 @@ class DrawingInpainterTest(unittest.TestCase):
             self.assertFalse(request['mask'].any())
             self.panel.on_rect_inpaintbtn_clicked()
             np.testing.assert_array_equal(project.inpainted_array, yellow)
-            controls.template_grayscale_checker.setChecked(True)
+            # A failed match releases the rectangle instead of leaving the canvas busy.
+            self.assertIsNone(self.panel.rect_inpaint_dict)
+            controls.autoChecker.setChecked(True)
+            self.canvas.image_edit_mode = ImageEditMode.RectTool
+            with patch.object(self.panel, 'isVisible', return_value=True), \
+                    patch.object(self.canvas, 'drawMode', return_value=True):
+                self.panel.on_end_create_rect(QRectF(0, 0, 14, 14), 0)
+            self.assertIsNone(self.panel.rect_inpaint_dict)
+            self.assertEqual(self.canvas.image_edit_mode, ImageEditMode.RectTool)
+            controls.autoChecker.setChecked(False)
+            select_color = lambda mode: controls.template_color_mode.setCurrentIndex(controls.template_color_mode.findData(mode))
+            self.assertEqual(controls.template_color_mode.currentData(), 'auto')
+            # On a mostly gray page, automatic removes the tint like grayscale;
+            # an all-yellow page counts as color.
+            project.img_array = np.full((100, 100, 3), 200, np.uint8)
+            project.img_array[:14, :14] = composite
+            tinted = []
+            for mode in ('color', 'grayscale', 'auto'):
+                select_color(mode)
+                self.assertEqual(pcfg.drawpanel.rectool_template_grayscale, mode)
+                project.inpainted_array = composite.copy()
+                self.panel.on_end_create_rect(QRectF(0, 0, 14, 14), 0)
+                self.panel.on_rect_inpaintbtn_clicked()
+                tinted.append(bool(np.ptp(project.inpainted_array[5:9, 5:9], axis=2).any()))
+            self.assertEqual(tinted, [True, False, False])
+            project.img_array = composite.copy()
+            project.inpainted_array = composite.copy()
+            self.panel.on_end_create_rect(QRectF(0, 0, 14, 14), 0)
+            self.panel.on_rect_inpaintbtn_clicked()
+            np.testing.assert_allclose(project.inpainted_array.astype(np.int16), yellow, atol=2)
+            select_color('grayscale')
             project.inpainted_array = composite.copy()
             self.panel.on_end_create_rect(QRectF(0, 0, 14, 14), 0)
             restored_mask = self.panel.rect_inpaint_dict['mask'] > 0
@@ -395,7 +426,7 @@ class DrawingInpainterTest(unittest.TestCase):
                     self.panel._import_watermark_templates()
                     self.panel._import_watermark_templates()  # Content-derived names prevent duplicates.
                 self.assertEqual(len(list((Path(other) / 'assets' / 'watermark_templates').glob('*.npz'))), 2)
-                controls.template_grayscale_checker.setChecked(False)
+                select_color('color')
                 project.inpainted_array = composite.copy()
                 project.mask_array = np.zeros((14, 14), np.uint8)
                 self.panel.on_end_create_rect(QRectF(0, 0, 14, 14), 0)
@@ -403,12 +434,763 @@ class DrawingInpainterTest(unittest.TestCase):
                 self.panel.on_rect_inpaintbtn_clicked()
                 np.testing.assert_allclose(project.inpainted_array.astype(np.int16), yellow, atol=2)
 
+    def test_sample_rectangle_collects_on_release_and_cancels_unfinished_drag(self) -> None:
+        from qtpy.QtCore import QPointF
+        from qtpy.QtGui import QKeySequence, QShortcut
+        from qtpy.QtWidgets import QWidget, QHBoxLayout
+        from ballontranslator.ui.image_edit import ImageEditMode
+        from ballontranslator.utils.watermark_templates import load_watermark_samples
+
+        class SampleWindow(QWidget):
+            shortcutEscape = MainWindow.shortcutEscape
+
+        project = self.canvas.imgtrans_proj
+        original = np.full((100, 100, 3), 255, np.uint8)
+        original[15:30, 15:30] = (230, 140, 120)
+        original[60:75, 60:75] = (210, 150, 120)
+        window = SampleWindow()
+        window.canvas = self.canvas
+        window.drawingPanel = self.panel
+        layout = QHBoxLayout(window)
+        layout.addWidget(self.canvas.gv)
+        layout.addWidget(self.panel)
+        escape = QShortcut(QKeySequence('Escape'), window)
+        escape.activated.connect(window.shortcutEscape)
+        with tempfile.TemporaryDirectory() as directory:
+            project.directory = directory
+            project.img_array = original
+            project.inpainted_array = original.copy()
+            project.mask_array = np.zeros((100, 100), np.uint8)
+            window.resize(850, 600)
+            window.show()
+            self.canvas.updateCanvas()
+            self.canvas.setPaintMode(True)
+            self.panel.rectTool.click()
+            controls = self.panel.rectPanel
+            controls.methodComboBox.setCurrentIndex(6)
+            controls.methodComboBox.activated.emit(6)
+            self.app.processEvents()
+            view = self.canvas.gv
+            viewport = view.viewport()
+
+            def drag(start: tuple[int, int], end: tuple[int, int], button=Qt.MouseButton.LeftButton) -> None:
+                QTest.mousePress(viewport, button, pos=view.mapFromScene(QPointF(*start)))
+                QTest.mouseMove(viewport, view.mapFromScene(QPointF(*end)))
+                QTest.mouseRelease(viewport, button, pos=view.mapFromScene(QPointF(*end)))
+                self.app.processEvents()
+
+            try:
+                self.assertFalse(controls.inpaint_btn.isVisible())
+                drag((10, 10), (40, 40))
+                self.assertEqual(len(load_watermark_samples(directory)), 1)
+                self.assertIsNone(self.panel.rect_inpaint_dict)
+                self.assertIsNone(self.panel.inpaint_mask_item.scene())
+                self.assertEqual(self.canvas.image_edit_mode, ImageEditMode.RectTool)
+                drag((10, 10), (40, 40))
+                self.assertEqual(len(load_watermark_samples(directory)), 1)
+                drag((50, 50), (90, 90))
+                self.assertEqual(len(load_watermark_samples(directory)), 2)
+                controls.sample_undo.click()
+                self.assertEqual(len(load_watermark_samples(directory)), 1)
+                QTest.mouseClick(viewport, Qt.MouseButton.RightButton, pos=view.mapFromScene(QPointF(70, 70)))
+                self.assertEqual(len(load_watermark_samples(directory)), 1)
+                QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=view.mapFromScene(QPointF(50, 50)))
+                QTest.mouseMove(viewport, view.mapFromScene(QPointF(90, 90)))
+                QTest.keyClick(view, Qt.Key.Key_Escape)
+                QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=view.mapFromScene(QPointF(90, 90)))
+                self.app.processEvents()
+                self.assertEqual(len(load_watermark_samples(directory)), 1)
+                self.assertIsNone(self.panel.rect_inpaint_dict)
+                drag((40, 10), (55, 30))  # No watermark: no sample or locked selection.
+                self.assertEqual(len(load_watermark_samples(directory)), 1)
+                self.assertIsNone(self.panel.rect_inpaint_dict)
+                drag((50, 50), (90, 90))
+                self.assertEqual(len(load_watermark_samples(directory)), 2)
+                self.assertIsNone(self.panel.rect_inpaint_dict)
+                np.testing.assert_array_equal(project.inpainted_array, original)
+                self.assertFalse(project.mask_array.any())
+
+                # Recollecting an already stored mark can still fill the page;
+                # the page edit must not take ownership of the existing sample.
+                controls.sample_fill.setChecked(True)
+                self.assertTrue(controls.sample_fill.isEnabled())
+                drag((10, 10), (40, 40))
+                self.assertEqual(len(load_watermark_samples(directory)), 2)
+                self.assertTrue(np.all(project.inpainted_array[15:30, 15:30] == 255))
+                self.assertTrue(project.mask_array[15:30, 15:30].all())
+                filled = project.inpainted_array.copy()
+                history = SimpleNamespace(drawingPanel=self.panel, canvas=self.canvas,
+                                          st_manager=SimpleNamespace(formatpanel=Mock()))
+                drag((10, 10), (40, 40), Qt.MouseButton.RightButton)
+                np.testing.assert_array_equal(project.inpainted_array, original)
+                self.assertFalse(project.mask_array.any())
+                self.assertEqual(len(load_watermark_samples(directory)), 2)
+                # Commands pushed within one clock tick must still be ordered.
+                orders = [stack.command(index).order for stack in (self.panel.sample_undo_stack, self.canvas.draw_undo_stack)
+                          for index in range(stack.count())]
+                self.assertEqual(len(set(orders)), len(orders))
+                MainWindow.on_undo(history)
+                np.testing.assert_array_equal(project.inpainted_array, filled)
+                self.assertTrue(project.mask_array.any())
+                MainWindow.on_undo(history)
+                np.testing.assert_array_equal(project.inpainted_array, original)
+                self.assertFalse(project.mask_array.any())
+                self.assertEqual(len(load_watermark_samples(directory)), 2)
+            finally:
+                self.panel.setParent(None)
+                view.setParent(None)
+                window.close()
+                window.deleteLater()
+
+    def test_sample_background_uses_border_uniformity(self) -> None:
+        from ballontranslator.utils.watermark_templates import load_watermark_samples
+
+        project = self.canvas.imgtrans_proj
+        self.panel.rectTool.click()
+        controls = self.panel.rectPanel
+        with tempfile.TemporaryDirectory() as directory:
+            project.directory = directory
+            controls.methodComboBox.setCurrentIndex(6)
+            controls.methodComboBox.activated.emit(6)
+            controls.dilate_slider.setValue(0)
+            for level in (0, 255):
+                # A nearly flat background surrounds a colored mark and a neutral
+                # antialias fringe. Sparse edge compression artifacts are harmless.
+                image = np.full((40, 40, 3), level, np.uint8)
+                image[8:32, 8:32] = 32 if level == 0 else 230
+                image[10:30, 10:30] = (95, 32, 27) if level == 0 else (245, 215, 210)
+                image[0, 8:14] = 20 if level == 0 else 235
+                project.img_array = image
+                project.inpainted_array = image.copy()
+                project.mask_array = np.zeros((40, 40), np.uint8)
+                self.panel.on_end_create_rect(QRectF(0, 0, 40, 40), 0)
+                self.assertTrue(any(np.array_equal(sample.background, np.full(3, level, np.uint8))
+                                    for sample in load_watermark_samples(directory)))
+            textured = np.repeat(np.where(np.indices((40, 40)).sum(axis=0) % 2 == 0, 0, 255)[..., None], 3, axis=2).astype(np.uint8)
+            textured[10:30, 10:30] = (245, 215, 210)
+            project.img_array = textured
+            project.inpainted_array = textured.copy()
+            controls.sample_fill.setChecked(True)
+            self.panel.on_end_create_rect(QRectF(0, 0, 40, 40), 0)
+            self.assertTrue(any(sample.background is None for sample in load_watermark_samples(directory)))
+            self.assertTrue(controls.sample_fill.isEnabled())
+            np.testing.assert_array_equal(project.inpainted_array, textured)
+            self.assertFalse(project.mask_array.any())
+
+    def test_collect_sample_from_original_and_undo_redo(self) -> None:
+        from ballontranslator.utils.watermark_templates import load_watermark_samples, load_watermark_management
+
+        project = self.canvas.imgtrans_proj
+        self.panel.rectTool.click()
+        controls = self.panel.rectPanel
+        original = np.full((16, 16, 3), 255, np.uint8)
+        original[4:12, 5:11] = (230, 140, 120)
+        blank = np.full_like(original, 255)
+        with tempfile.TemporaryDirectory() as directory, patch.object(self.canvas, 'updateLayers'):
+            project.directory = directory
+            project.img_array = original
+            project.inpainted_array = blank.copy()
+            project.mask_array = np.zeros((16, 16), np.uint8)
+            controls.methodComboBox.setCurrentIndex(6)
+            controls.methodComboBox.activated.emit(6)
+            controls.dilate_slider.setValue(0)
+            controls.autoChecker.setChecked(True)
+            controls.sample_group.setEditText('Rabbit')
+            self.panel.on_end_create_rect(QRectF(0, 0, 16, 16), 0)
+            samples = load_watermark_samples(directory)
+            self.assertEqual(len(samples), 1)
+            self.assertEqual(load_watermark_management(directory)[samples[0].name]['group'], 'Rabbit')
+            np.testing.assert_array_equal(project.inpainted_array, blank)
+            self.assertFalse(project.mask_array.any())
+            self.assertFalse(self.canvas.draw_change_unsaved())
+            controls.sample_undo.click()
+            self.assertFalse(load_watermark_samples(directory))
+            window = SimpleNamespace(drawingPanel=self.panel, canvas=self.canvas,
+                                     st_manager=SimpleNamespace(formatpanel=Mock()))
+            MainWindow.on_redo(window)
+            self.assertEqual(len(load_watermark_samples(directory)), 1)
+            self.assertEqual(load_watermark_management(directory)[samples[0].name]['group'], 'Rabbit')
+            # Page navigation clears the image history, while sample history survives.
+            second = original.copy()
+            second[4:12, 5:11] = (215, 130, 100)
+            self.canvas.clear_undostack(update_saved_step=True)
+            project.img_array = second
+            project.inpainted_array = blank.copy()
+            self.panel.handle_page_changed()
+            self.panel.on_end_create_rect(QRectF(0, 0, 16, 16), 0)
+            self.assertEqual(len(load_watermark_samples(directory)), 2)
+            MainWindow.on_undo(window)
+            self.assertEqual(len(load_watermark_samples(directory)), 1)
+            self.assertTrue(controls.sample_undo.isEnabled())
+            controls.sample_undo.click()
+            self.assertFalse(load_watermark_samples(directory))
+            self.assertFalse(controls.sample_undo.isEnabled())
+            MainWindow.on_redo(window)
+            MainWindow.on_redo(window)
+            self.assertEqual(len(load_watermark_samples(directory)), 2)
+            np.testing.assert_array_equal(project.inpainted_array, blank)
+            with tempfile.TemporaryDirectory() as other_directory:
+                project.directory = other_directory
+                self.panel.handle_page_changed()
+                self.assertFalse(controls.sample_undo.isEnabled())
+                self.assertEqual(len(load_watermark_samples(directory)), 2)
+
+    def test_collection_ctrl_z_through_titlebar_action(self) -> None:
+        from qtpy.QtWidgets import QMainWindow, QVBoxLayout, QWidget
+        from ballontranslator.ui.mainwindowbars import TitleBar
+        from ballontranslator.utils.watermark_templates import load_watermark_samples
+
+        class HistoryWindow(QMainWindow):
+            on_undo = MainWindow.on_undo
+            on_redo = MainWindow.on_redo
+
+        project = self.canvas.imgtrans_proj
+        self.panel.rectTool.click()
+        controls = self.panel.rectPanel
+        composite = np.full((16, 16, 3), 255, np.uint8)
+        composite[4:12, 5:11] = (230, 140, 120)
+        with tempfile.TemporaryDirectory() as directory:
+            project.directory = directory
+            project.img_array = composite.copy()
+            project.inpainted_array = composite.copy()
+            project.mask_array = np.zeros((16, 16), np.uint8)
+            controls.methodComboBox.setCurrentIndex(6)
+            controls.methodComboBox.activated.emit(6)
+            self.panel.on_end_create_rect(QRectF(0, 0, 16, 16), 0)
+            window = HistoryWindow()
+            window.drawingPanel = self.panel
+            window.canvas = self.canvas
+            window.st_manager = SimpleNamespace(formatpanel=Mock())
+            body = QWidget(window)
+            layout = QVBoxLayout(body)
+            titlebar = TitleBar(window)
+            titlebar.undo_trigger.connect(window.on_undo)
+            titlebar.redo_trigger.connect(window.on_redo)
+            layout.addWidget(titlebar)
+            layout.addWidget(self.canvas.gv)
+            window.setCentralWidget(body)
+            try:
+                window.show()
+                window.activateWindow()
+                self.canvas.gv.setFocus()
+                self.app.processEvents()
+                QTest.keyClick(self.canvas.gv, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+                self.app.processEvents()
+                self.assertFalse(load_watermark_samples(directory))
+            finally:
+                self.canvas.gv.hide()
+                self.canvas.gv.setParent(None)
+                window.close()
+                window.deleteLater()
+
+    def test_collect_sample_and_fill_share_single_undo(self) -> None:
+        from ballontranslator.utils.watermark_templates import load_watermark_samples
+
+        project = self.canvas.imgtrans_proj
+        self.panel.rectTool.click()
+        controls = self.panel.rectPanel
+        composite = np.full((16, 16, 3), 255, np.uint8)
+        composite[4:12, 5:11] = (230, 140, 120)
+        with tempfile.TemporaryDirectory() as directory, patch.object(self.canvas, 'updateLayers'):
+            project.directory = directory
+            project.img_array = composite.copy()
+            project.inpainted_array = composite.copy()
+            project.mask_array = np.zeros((16, 16), np.uint8)
+            controls.methodComboBox.setCurrentIndex(6)
+            controls.methodComboBox.activated.emit(6)
+            controls.dilate_slider.setValue(0)
+            controls.sample_fill.setChecked(True)
+            self.panel.on_end_create_rect(QRectF(0, 0, 16, 16), 0)
+            self.assertEqual(self.canvas.draw_undo_stack.count(), 1)
+            self.assertEqual(len(load_watermark_samples(directory)), 1)
+            self.assertTrue(np.all(project.inpainted_array == 255))
+            self.assertTrue(project.mask_array.any())
+            window = SimpleNamespace(drawingPanel=self.panel, canvas=self.canvas,
+                                     st_manager=SimpleNamespace(formatpanel=Mock()))
+            MainWindow.on_undo(window)
+            self.assertFalse(load_watermark_samples(directory))
+            self.assertFalse(project.mask_array.any())
+            np.testing.assert_array_equal(project.inpainted_array, composite)
+            MainWindow.on_redo(window)
+            self.assertEqual(len(load_watermark_samples(directory)), 1)
+            self.assertTrue(np.all(project.inpainted_array == 255))
+
+    def test_watermark_estimated_from_unknown_backgrounds(self) -> None:
+        from ballontranslator.utils.watermark_templates import (
+            collect_watermark_sample, load_watermark_templates, restore_watermark,
+            export_watermark_samples, import_watermark_samples, load_watermark_samples,
+        )
+        mask = np.zeros((20, 20), np.uint8)
+        mask[3:17, 4:16] = 255
+        alpha = (mask[..., None] > 0).astype(np.float32) * .4
+        ink = np.array([220, 75, 30], np.float32)
+
+        def compose(background: np.ndarray) -> np.ndarray:
+            return np.rint(background * (1 - alpha) + ink * alpha).astype(np.uint8)
+
+        rows, cols = np.indices(mask.shape)
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as imported:
+            white = np.full((20, 20, 3), 255, np.uint8)
+            self.assertTrue(collect_watermark_sample(directory, compose(white), white[0, 0], mask))
+            for index in range(4):
+                gray = np.where((rows + cols + index) % 4 < 2, 0, 145 + index * 10).astype(np.uint8)
+                background = np.repeat(gray[..., None], 3, axis=2)
+                self.assertTrue(collect_watermark_sample(directory, compose(background), None, mask))
+            count, templates = load_watermark_templates(directory)
+            self.assertEqual(count, 5)
+            self.assertEqual(len(templates), 1)
+            template = templates[0]
+            self.assertIsNotNone(template.confidence)
+            np.testing.assert_allclose(template.transmission[template.mask], .6, atol=.02)
+            gray = np.repeat(((rows + cols) * 6)[..., None], 3, axis=2).astype(np.uint8)
+            result = restore_watermark(compose(gray), templates)
+            self.assertIsNotNone(result)
+            np.testing.assert_allclose(result[1], gray, atol=2)
+            archive = os.path.join(directory, 'samples.zip')
+            self.assertEqual(export_watermark_samples(directory, archive), 5)
+            self.assertEqual(import_watermark_samples(imported, archive), 5)
+            self.assertEqual(sum(sample.background is None for sample in load_watermark_samples(imported)), 4)
+            black = np.zeros_like(white)
+            self.assertTrue(collect_watermark_sample(directory, compose(black), black[0, 0], mask))
+            _, templates = load_watermark_templates(directory)
+            self.assertEqual(len(templates), 1)
+            self.assertIsNone(templates[0].confidence)
+
+        with tempfile.TemporaryDirectory() as directory:
+            reference = np.full((20, 20, 3), 255, np.uint8)
+            self.assertTrue(collect_watermark_sample(directory, compose(reference), reference[0, 0], mask))
+            for level in (140, 170, 200):
+                background = np.repeat(np.full((20, 20, 1), level, np.uint8), 3, axis=2)
+                self.assertTrue(collect_watermark_sample(directory, compose(background), None, mask))
+            self.assertFalse(load_watermark_templates(directory)[1])
+
+    def test_artwork_recorded_as_flat_background_is_flagged_and_shown(self) -> None:
+        from qtpy.QtCore import Qt
+        from ballontranslator.ui.watermark_manager_dialog import WatermarkManagerDialog
+        from ballontranslator.utils.watermark_templates import (
+            analyze_watermark_samples, prepare_watermark_sample, save_watermark_sample,
+        )
+
+        alpha = np.zeros((20, 20, 1), np.float32)
+        alpha[3:17, 3:17] = .5
+        alpha[6:14, 8:12] = .8
+        ink = np.float32((230, 120, 170))
+
+        def sample(level: int, band: bool = False, noise: int = 0):
+            background = np.full((20, 20, 3), level, np.float32)
+            if band:
+                # Light screentone crossing a corner of a black panel.
+                background[11:, :9] = 150
+            image = background * (1 - alpha) + ink * alpha + noise
+            return prepare_watermark_sample(np.clip(np.rint(image), 0, 255).astype(np.uint8),
+                                            np.full(3, level, np.uint8), np.full((20, 20), 255, np.uint8))
+
+        clean_black, stained_black = sample(0), sample(0, band=True)
+        samples = [sample(255), sample(255, noise=-2), clean_black, stained_black]
+        variants = analyze_watermark_samples(samples, {})
+        self.assertEqual(len(variants), 1)
+        self.assertEqual(variants[0].deviating, (stained_black.name,))
+        with tempfile.TemporaryDirectory() as directory:
+            for entry in samples:
+                self.assertTrue(save_watermark_sample(directory, entry))
+            dialog = WatermarkManagerDialog(directory)
+            try:
+                texts = {dialog.sample_list.item(row).data(Qt.ItemDataRole.UserRole): dialog.sample_list.item(row).text()
+                         for row in range(dialog.sample_list.count())}
+                self.assertIn('Mismatch', texts[stained_black.name])
+                self.assertNotIn('Mismatch', texts[clean_black.name])
+                self.assertIn('Mismatch', dialog.detail_status.text())
+            finally:
+                dialog.deleteLater()
+
+    def test_watermark_variants_split_subpixel_phases_and_named_groups_borrow(self) -> None:
+        import cv2
+        from ballontranslator.utils.watermark_templates import (
+            analyze_watermark_samples, build_watermark_templates, prepare_watermark_sample,
+            set_watermark_group_merged, merged_watermark_groups, watermark_group_names,
+            save_watermark_sample, save_watermark_management, load_watermark_management,
+            export_watermark_samples, import_watermark_samples, load_watermark_templates,
+        )
+
+        def sample(shift: float, level: int, ink=(230, 120, 170)):
+            # Thin strokes resampled at a half-pixel offset align only loosely,
+            # like a watermark stamped on pages scaled by different amounts.
+            pattern = np.zeros((80, 80), np.float32)
+            for start in range(6, 74, 8):
+                pattern[6:-6, start:start + 3] = 1
+                pattern[start:start + 3, 6:-6] = 1
+            pattern = cv2.warpAffine(pattern, np.float32([[1, 0, shift * 4], [0, 1, shift * 4]]), (80, 80))
+            alpha = cv2.resize(pattern, (20, 20), interpolation=cv2.INTER_AREA)[..., None] * .5
+            image = np.rint(np.full((20, 20, 3), level, np.float32) * (1 - alpha) + np.float32(ink) * alpha)
+            return prepare_watermark_sample(image.astype(np.uint8), np.full(3, level, np.uint8),
+                                            np.full((20, 20), 255, np.uint8))
+
+        exact = [sample(0, 255), sample(0, 0)]
+        shifted = [sample(.5, 255), sample(.5, 250)]
+        other = [sample(0, 255, (40, 200, 90)), sample(0, 0, (40, 200, 90))]
+        variants = analyze_watermark_samples(exact + shifted + other, {})
+        self.assertEqual([len(variant.samples) for variant in variants], [2, 2, 2])
+        self.assertEqual(variants[0].kind, variants[1].kind)
+        self.assertNotEqual(variants[0].kind, variants[2].kind)
+        restorable = {variant.samples[0].name: variant.template for variant in variants}
+        self.assertEqual(set(restorable[exact[0].name].sources), {sample.name for sample in exact})
+        self.assertIsNone(restorable[shifted[0].name])
+        # A named group asserts one mark, so the low-contrast variant borrows
+        # the dark sample of its sibling while keeping its own pixel grid.
+        management = {sample.name: {'group': 'Rabbit', 'enabled': True} for sample in exact + shifted}
+        variants = analyze_watermark_samples(exact + shifted + other, management)
+        named = [variant for variant in variants if variant.group == 'Rabbit']
+        self.assertEqual([variant.template.label for variant in named], ['Rabbit #1', 'Rabbit #2'])
+        borrowed = next(variant.template for variant in named if variant.samples[0].name in {sample.name for sample in shifted})
+        self.assertIn(exact[1].name, borrowed.sources)
+        self.assertEqual(len(build_watermark_templates(exact + shifted + other, management)), 3)
+        # Merging fits the whole named group as one template.
+        set_watermark_group_merged(management, 'Rabbit', True)
+        named = [variant for variant in analyze_watermark_samples(exact + shifted + other, management)
+                 if variant.group == 'Rabbit']
+        self.assertEqual(len(named), 1)
+        self.assertEqual(len(named[0].samples), 4)
+        self.assertEqual(named[0].template.label, 'Rabbit')
+        self.assertIn(exact[1].name, named[0].template.sources)
+        self.assertEqual(len(build_watermark_templates(exact + shifted + other, management)), 2)
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as imported:
+            for entry in exact + shifted:
+                self.assertTrue(save_watermark_sample(directory, entry))
+            save_watermark_management(directory, management)
+            stored = load_watermark_management(directory)
+            self.assertEqual(merged_watermark_groups(stored), {'Rabbit'})
+            self.assertEqual(watermark_group_names(stored), ['Rabbit'])
+            archive = os.path.join(directory, 'samples.zip')
+            self.assertEqual(export_watermark_samples(directory, archive), 4)
+            self.assertEqual(import_watermark_samples(imported, archive), 4)
+            self.assertEqual(merged_watermark_groups(load_watermark_management(imported)), {'Rabbit'})
+            self.assertEqual(len(load_watermark_templates(imported)[1]), 1)
+
+    @staticmethod
+    def _stamped(level: np.ndarray, degrees: float, scale: float, ink: tuple[int, int, int]) -> np.ndarray:
+        """Render a 30% mark rotated at high resolution, so its borders are truly antialiased."""
+        import cv2
+        size, detail = level.shape[0], 6
+        mark = np.zeros((size * detail, size * detail), np.float32)
+        middle = size * detail // 2
+        cv2.rectangle(mark, (middle - 150, middle - 84), (middle + 150, middle + 84), 1, 18)
+        cv2.line(mark, (middle - 100, middle + 50), (middle - 20, middle - 50), 1, 24)
+        cv2.circle(mark, (middle + 70, middle), 36, 1, -1)
+        matrix = cv2.getRotationMatrix2D((middle, middle), -degrees, scale)
+        mark = cv2.warpAffine(mark, matrix, mark.shape[::-1])
+        alpha = cv2.resize(mark, (size, size), interpolation=cv2.INTER_AREA)[..., None] * .3
+        return np.rint(level * (1 - alpha) + np.float32(ink) * alpha).astype(np.uint8)
+
+    def _artwork(self) -> np.ndarray:
+        """Screentone, strokes and flat areas."""
+        import cv2
+        page = np.full((100, 100, 3), 235, np.uint8)
+        page[::3, ::3] = 90
+        cv2.line(page, (0, 80), (99, 30), (10, 10, 10), 3)
+        cv2.rectangle(page, (60, 60), (99, 99), (255, 255, 255), -1)
+        return page
+
+    def test_transformed_marks_are_found_only_when_requested_and_never_in_bare_artwork(self) -> None:
+        from ballontranslator.utils.watermark_matching import match_watermark_contours
+        from ballontranslator.utils.watermark_templates import (
+            build_watermark_templates, prepare_watermark_sample, restore_watermark,
+        )
+        artwork = self._artwork()
+        for ink, grayscale in (((230, 60, 120), False), ((0, 0, 0), True)):
+            with self.subTest(grayscale=grayscale):
+                samples = []
+                for level in ((255, 0) if not grayscale else (255, 130)):
+                    flat = np.full_like(artwork, level)
+                    image = self._stamped(flat, 0, 1, ink)
+                    mark = np.abs(image.astype(int) - level).max(axis=2) > 3
+                    background = np.full(3, level, np.uint8)
+                    # Text-like gray marks are only accepted on request.
+                    if grayscale:
+                        self.assertIsNone(prepare_watermark_sample(image, background, mark * np.uint8(255)))
+                        self.assertIsNone(prepare_watermark_sample(image, None, mark * np.uint8(255), grayscale=True))
+                    samples.append(prepare_watermark_sample(image, background, mark * np.uint8(255), grayscale=grayscale))
+                    self.assertEqual(samples[-1].colored, not grayscale)
+                templates = build_watermark_templates(samples, {})
+                self.assertEqual(len(templates), 1)
+                # Rotated and resized gray marks may fall below their stricter threshold.
+                cases = [(0, 1, False), (17, 1, True)] + ([] if grayscale else [(-9, 1.2, True)])
+                for degrees, scale, transform in cases:
+                    page = self._stamped(artwork, degrees, scale, ink)
+                    match = match_watermark_contours(page, templates, transform=transform)
+                    self.assertIsNotNone(match)
+                    self.assertAlmostEqual(match.placement.degrees, degrees, delta=1.5)
+                    restored, _ = match.placed.restore(page, match.position)
+                    before = np.abs(page.astype(int) - artwork).sum()
+                    self.assertLess(np.abs(restored.astype(int) - artwork).sum(), before * .3)
+                self.assertIsNone(match_watermark_contours(artwork, templates, transform=True))
+                self.assertIsNone(match_watermark_contours(page, templates, transform=True, stopped=lambda: True))
+                if grayscale:
+                    self.assertIsNone(restore_watermark(page, templates))
+
+    def test_template_search_runs_off_thread_and_only_after_the_regular_match_failed(self) -> None:
+        import time
+        from ballontranslator.ui.image_edit import ImageEditMode
+        from ballontranslator.utils.watermark_templates import collect_watermark_sample
+        artwork = self._artwork()
+        rotated = self._stamped(artwork, 15, 1, (230, 60, 120))
+        project = self.canvas.imgtrans_proj
+        controls = self.panel.rectPanel
+
+        def wait() -> None:
+            deadline = time.monotonic() + 20
+            while self.panel._template_search is not None and time.monotonic() < deadline:
+                self.app.processEvents()
+            self.assertIsNone(self.panel._template_search)
+
+        with tempfile.TemporaryDirectory() as directory:
+            for level in (255, 0):
+                image = self._stamped(np.full_like(artwork, level), 0, 1, (230, 60, 120))
+                mark = np.abs(image.astype(int) - level).max(axis=2) > 3
+                self.assertTrue(collect_watermark_sample(directory, image, np.full(3, level, np.uint8), mark * np.uint8(255)))
+            project.directory = directory
+            project.img_array = rotated
+            project.inpainted_array = rotated.copy()
+            project.mask_array = np.zeros((100, 100), np.uint8)
+            self.panel.rectTool.click()
+            controls.methodComboBox.setCurrentIndex(5)
+            controls.autoChecker.setChecked(True)
+            # Off by default: the mismatch is reported at once, as before.
+            self.assertFalse(controls.template_transform_checker.isChecked())
+            self.panel.on_end_create_rect(QRectF(0, 0, 100, 100), 0)
+            self.assertIsNone(self.panel._template_search)
+            np.testing.assert_array_equal(project.inpainted_array, rotated)
+            controls.template_transform_checker.setChecked(True)
+            # A canceled search must not edit the page later.
+            self.panel.on_end_create_rect(QRectF(0, 0, 100, 100), 0)
+            stop = self.panel._template_search.stop
+            self.panel.clearInpaintItems()
+            self.assertTrue(stop.is_set())
+            wait()
+            np.testing.assert_array_equal(project.inpainted_array, rotated)
+            self.panel.on_end_create_rect(QRectF(0, 0, 100, 100), 0)
+            self.assertIsNotNone(self.panel._template_search)
+            with patch.object(self.panel, 'isVisible', return_value=True), patch.object(self.canvas, 'drawMode', return_value=True):
+                wait()
+            before = np.abs(rotated.astype(int) - artwork).sum()
+            self.assertLess(np.abs(project.inpainted_array.astype(int) - artwork).sum(), before * .3)
+            self.assertEqual(self.canvas.image_edit_mode, ImageEditMode.RectTool)
+            self.assertRegex(controls.template_status.text(), r'Rotation 1[45]\.\d°')
+            self.canvas.undo()
+            np.testing.assert_array_equal(project.inpainted_array, rotated)
+
+    def test_mark_on_a_colored_page_is_found_beside_thin_lines(self) -> None:
+        from ballontranslator.utils.watermark_templates import (
+            build_watermark_templates, prepare_watermark_sample, restore_watermark,
+        )
+        ink = (230, 60, 120)
+        samples = []
+        for level in (255, 0):
+            image = self._stamped(np.full((100, 100, 3), level, np.uint8), 0, 1, ink)
+            mark = np.abs(image.astype(int) - level).max(axis=2) > 3
+            samples.append(prepare_watermark_sample(image, np.full(3, level, np.uint8), mark * np.uint8(255)))
+        templates = build_watermark_templates(samples, {})
+        page = np.full((100, 100, 3), (242, 157, 213), np.uint8)
+        self.assertIsNone(restore_watermark(page, templates))
+        # Lines beside the mark shift the average color of its surroundings.
+        for row in range(4, 100, 8):
+            page[row:row + 2, :22] = page[row:row + 2, 78:] = (150, 215, 225)
+        self.assertIsNone(restore_watermark(page, templates))
+        stamped = self._stamped(page, 0, 1, ink)
+        name, restored, _ = restore_watermark(stamped, templates)
+        self.assertEqual(name, templates[0].name)
+        np.testing.assert_allclose(restored.astype(int), page, atol=4)
+
+    def test_erase_watermark_fills_flat_areas_and_restores_artwork(self) -> None:
+        from ballontranslator.utils.watermark_templates import collect_watermark_sample
+        ink = (230, 60, 120)
+        flat = np.full((100, 100, 3), 255, np.uint8)
+        flat[4:10, 10:60:4] = 0  # Lettering beside the mark must survive.
+        artwork = self._artwork()
+        project = self.canvas.imgtrans_proj
+        controls = self.panel.rectPanel
+        retry = controls.erase_retry_btn
+        stack = self.canvas.draw_undo_stack
+
+        def erase(page: np.ndarray) -> np.ndarray:
+            project.img_array = page
+            project.inpainted_array = page.copy()
+            project.mask_array = np.zeros((100, 100), np.uint8)
+            self.panel.on_end_create_rect(QRectF(0, 0, 100, 100), 0)
+            return project.inpainted_array
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(self.panel, 'isVisible', return_value=True), \
+                patch.object(self.canvas, 'drawMode', return_value=True):
+            project.directory = directory
+            self.panel.rectTool.click()
+            controls.methodComboBox.setCurrentIndex(7)
+            controls.template_color_mode.setCurrentIndex(controls.template_color_mode.findData('color'))
+            controls.autoChecker.setChecked(True)
+            # Flat areas need no template; there is nothing to switch to.
+            np.testing.assert_array_equal(erase(self._stamped(flat, 0, 1, ink)), flat)
+            self.assertFalse(retry.isEnabled())
+            stamped = self._stamped(artwork, 0, 1, ink)
+            np.testing.assert_array_equal(erase(stamped), stamped)
+            self.assertEqual(stack.count(), 1)
+
+            for level in (255, 0):
+                image = self._stamped(np.full_like(flat, level), 0, 1, ink)
+                mark = np.abs(image.astype(int) - level).max(axis=2) > 3
+                self.assertTrue(collect_watermark_sample(directory, image, np.full(3, level, np.uint8), mark * np.uint8(255)))
+            self.panel._watermark_changed()
+            np.testing.assert_array_equal(erase(self._stamped(flat, 0, 1, ink)), flat)
+            self.assertIn('background fill', controls.template_status.text())
+            restored = erase(stamped).copy()
+            self.assertIn('template restoration', controls.template_status.text())
+            before = np.abs(stamped.astype(int) - artwork).sum()
+            self.assertLess(np.abs(restored.astype(int) - artwork).sum(), before * .1)
+            # Sparse faint dots around the mark are artwork too.
+            dotted = np.full_like(flat, 255)
+            dotted[::9, ::9] = 225
+            erase(self._stamped(dotted, 0, 1, ink))
+            self.assertIn('template restoration', controls.template_status.text())
+            self.assertLessEqual(np.abs(project.inpainted_array.astype(int) - dotted).max(), 6)
+            restored = erase(stamped).copy()
+            # Retrying replaces the last step in both directions.
+            count = stack.count()
+            retry.click()
+            self.assertIn('background fill', controls.template_status.text())
+            self.assertFalse(np.array_equal(project.inpainted_array, restored))
+            retry.click()
+            np.testing.assert_array_equal(project.inpainted_array, restored)
+            self.assertEqual(stack.count(), count)
+            self.canvas.undo()
+            np.testing.assert_array_equal(project.inpainted_array, stamped)
+            # Only the latest page edit may be replaced.
+            self.assertFalse(retry.isEnabled())
+            erase(stamped)
+            self.assertTrue(retry.isEnabled())
+            self.panel.on_end_create_rect(QRectF(0, 0, 10, 10), 1)
+            self.assertFalse(retry.isEnabled())
+            # A staged rectangle switches its preview without editing the page.
+            controls.autoChecker.setChecked(False)
+            erase(stamped)
+            count = stack.count()
+            retry.click()
+            self.assertEqual(self.panel.rect_inpaint_dict['erase_choice'], 'fill')
+            np.testing.assert_array_equal(project.inpainted_array, stamped)
+            self.assertEqual(stack.count(), count)
+
+    def test_sample_color_mode_recognizes_grayscale_marks_but_not_text(self) -> None:
+        from ballontranslator.utils.watermark_templates import load_watermark_samples
+        project = self.canvas.imgtrans_proj
+        page = self._stamped(np.full((100, 100, 3), 255, np.uint8), 0, 1, (0, 0, 0))
+        with tempfile.TemporaryDirectory() as directory:
+            project.directory = directory
+            project.img_array = page
+            project.inpainted_array = page.copy()
+            project.mask_array = np.zeros((100, 100), np.uint8)
+            self.panel.rectTool.click()
+            controls = self.panel.rectPanel
+            controls.methodComboBox.setCurrentIndex(6)
+            mode = controls.sample_color_mode
+            mode.setCurrentIndex(mode.findData('color'))
+            self.panel.on_end_create_rect(QRectF(5, 5, 90, 90), 0)
+            self.assertEqual(load_watermark_samples(directory), [])
+            mode.setCurrentIndex(mode.findData('auto'))
+            # Opaque black on white is far more likely lettering than a watermark.
+            text = np.full_like(page, 255)
+            text[40:60, 30:70:4] = 0
+            project.img_array = text
+            self.panel.on_end_create_rect(QRectF(5, 5, 90, 90), 0)
+            self.assertEqual(load_watermark_samples(directory), [])
+            self.assertIn('ordinary text', controls.template_status.text())
+            project.img_array = page
+            self.panel.on_end_create_rect(QRectF(5, 5, 90, 90), 0)
+            sample, = load_watermark_samples(directory)
+            self.assertFalse(sample.colored)
+            self.assertFalse(sample.mask.all())  # The hollow inside is not part of the mark.
+            # Without a flat border the page cannot be told from the mark.
+            page[:, 80:] = 60
+            self.panel.on_end_create_rect(QRectF(5, 5, 90, 90), 0)
+            self.assertEqual(len(load_watermark_samples(directory)), 1)
+            # The same mode still collects colored marks in color.
+            project.img_array = self._stamped(np.full((100, 100, 3), 255, np.uint8), 0, 1, (230, 60, 120))
+            self.panel.on_end_create_rect(QRectF(5, 5, 90, 90), 0)
+            self.assertEqual(sorted(entry.colored for entry in load_watermark_samples(directory)), [False, True])
+
+    def test_manual_opacity_restores_from_one_white_sample_in_an_automatic_group(self) -> None:
+        from ballontranslator.ui.watermark_manager_dialog import WatermarkManagerDialog
+        from ballontranslator.utils.watermark_templates import (
+            _normalize_management, analyze_watermark_samples, collect_watermark_sample, estimate_watermark_opacity,
+            load_watermark_management, load_watermark_samples,
+            load_watermark_templates, merged_watermark_groups, restore_watermark, save_watermark_management,
+            watermark_group_names, watermark_group_opacity,
+        )
+        mask = np.zeros((16, 16), np.uint8)
+        mask[2:14, 2:14] = 255
+        ink = np.full((16, 16, 3), (230, 60, 150), np.float32)
+        ink[6:10, 6:10] = 255  # White ink is invisible on the white sample.
+
+        def stamp(level: int) -> np.ndarray:
+            image = np.where(mask[..., None] > 0, level * .7 + ink * .3, level)
+            return np.rint(image).astype(np.uint8)
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertTrue(collect_watermark_sample(directory, stamp(255), np.full(3, 255, np.uint8), mask))
+            name = load_watermark_samples(directory)[0].name
+            self.assertEqual(load_watermark_templates(directory)[1], [])
+            dialog = WatermarkManagerDialog(directory)
+            try:
+                # Both options work on an unnamed group, which receives a name.
+                self.assertTrue(dialog.merge_checker.isEnabled())
+                self.assertFalse(dialog.opacity_slider.isEnabled())
+                self.assertIsNone(dialog.variants[0].template)
+                dialog.merge_checker.click()
+                dialog.opacity_checker.click()
+                group, = watermark_group_names(dialog.management)
+                self.assertEqual(merged_watermark_groups(dialog.management), {group})
+                self.assertTrue(dialog.opacity_slider.isEnabled())
+                dialog.sample_list.item(0).setSelected(True)
+                dialog.opacity_slider.setValue(30)
+                self.assertEqual(watermark_group_opacity(dialog.management, group), 30)
+                self.assertIsNotNone(dialog.variants[0].template)
+                # Following the slider keeps the selection used for the preview.
+                self.assertEqual(len(dialog.sample_list.selectedItems()), 1)
+                self.assertFalse(dialog.previews[3].pixmap().isNull())
+                # Red ink with a 60 green channel darkens white by 23.1%.
+                self.assertIn('23.1% or more', dialog.opacity_estimate.text())
+                # Renaming the whole group keeps its settings.
+                dialog.group_name.setText('Rabbit')
+                dialog._assign_group()
+                self.assertEqual(dialog.management['__groups__'], {'Rabbit': {'merge': True, 'opacity': 30}})
+                save_watermark_management(directory, dialog.management)
+            finally:
+                dialog.deleteLater()
+            self.assertEqual(watermark_group_opacity(load_watermark_management(directory), 'Rabbit'), 30)
+            templates = load_watermark_templates(directory)[1]
+            self.assertEqual([template.sources for template in templates], [(name,)])
+            # A contrasting sample yields a measured value and range, which a
+            # manual opacity must not replace.
+            self.assertTrue(collect_watermark_sample(directory, stamp(0), np.zeros(3, np.uint8), mask))
+            management = load_watermark_management(directory)
+            for sample in load_watermark_samples(directory):
+                management[sample.name] = {'group': 'Rabbit', 'enabled': True}
+            management['__groups__']['Rabbit']['opacity'] = 60
+            estimate = estimate_watermark_opacity(analyze_watermark_samples(load_watermark_samples(directory), management))
+            self.assertAlmostEqual(estimate.value, 30, delta=.5)
+            self.assertLess(estimate.high - estimate.low, 1)
+            for level in (0, 90, 200):
+                page = np.pad(stamp(level), ((10, 10), (10, 10), (0, 0)), constant_values=level)
+                _, restored, _ = restore_watermark(page, templates)
+                self.assertLessEqual(int(np.abs(restored.astype(int) - level).max()), 3)
+        # Only the invalid value is dropped from hand-edited settings.
+        for opacity in (0, 300, True, '30'):
+            self.assertEqual(_normalize_management({'__groups__': {'Rabbit': {'merge': True, 'opacity': opacity}}}),
+                             {'__groups__': {'Rabbit': {'merge': True}}})
+
     def test_watermark_manager_groups_samples_and_excludes_without_deleting(self) -> None:
         from pathlib import Path
-        from ballontranslator.ui.watermark_manager_dialog import WatermarkManagerDialog
+        from ballontranslator.ui.watermark_manager_dialog import EXCLUDED_ROW, WatermarkManagerDialog
         from ballontranslator.utils.watermark_templates import (
             collect_watermark_sample, load_watermark_templates, save_watermark_management,
             load_watermark_management, export_watermark_samples, import_watermark_samples,
+            load_watermark_samples,
         )
         mask = np.zeros((12, 12), np.uint8)
         mask[3:9, 3:9] = 255
@@ -419,19 +1201,39 @@ class DrawingInpainterTest(unittest.TestCase):
                 background = np.full(3, level, np.uint8)
                 image = np.rint(background * (1 - alpha) + ink * alpha).astype(np.uint8)
                 self.assertTrue(collect_watermark_sample(directory, image, background, mask))
+            by_level = {int(sample.background[0]): sample.name for sample in load_watermark_samples(directory)}
             dialog = WatermarkManagerDialog(directory)
+
+            def item_for(name: str):
+                return next(dialog.sample_list.item(row) for row in range(dialog.sample_list.count())
+                            if dialog.sample_list.item(row).data(Qt.ItemDataRole.UserRole) == name)
+
             try:
                 self.assertEqual(dialog.sample_list.count(), 3)
+                self.assertEqual(len(dialog.variants), 1)
                 dialog.sample_list.selectAll()
                 dialog.group_name.setText('Rabbit')
                 dialog._assign_group()
-                self.assertEqual(dialog.template_list.count(), 1)
-                self.assertIn('Rabbit', dialog.template_list.item(0).text())
+                self.assertEqual([variant.template.label for variant in dialog.variants], ['Rabbit'])
+                self.assertIn('Rabbit', dialog.detail_title.text())
+                self.assertEqual(dialog.sample_list.count(), 3)
+                self.assertTrue(dialog.merge_checker.isEnabled())
+                dialog.merge_checker.setChecked(True)
+                self.assertEqual(dialog.management['__groups__'], {'Rabbit': {'merge': True}})
+                self.assertEqual(dialog.sample_list.count(), 3)
+                dialog.merge_checker.setChecked(False)
+                self.assertNotIn('__groups__', dialog.management)
                 # Disabling both of the contrast samples makes the group unusable.
-                for index in range(2):
-                    dialog.sample_list.item(index).setCheckState(Qt.CheckState.Unchecked)
-                self.assertEqual(dialog.template_list.count(), 0)
-                dialog.sample_list.item(0).setCheckState(Qt.CheckState.Checked)
+                for level in (0, 140):
+                    item_for(by_level[level]).setCheckState(Qt.CheckState.Unchecked)
+                self.assertIsNone(dialog.variants[0].template)
+                self.assertEqual(dialog.sample_list.count(), 1)
+                excluded = next(row for row in range(dialog.group_list.count())
+                                if dialog.group_list.item(row).data(Qt.ItemDataRole.UserRole) == EXCLUDED_ROW)
+                dialog.group_list.setCurrentRow(excluded)
+                self.assertEqual(dialog.sample_list.count(), 2)
+                item_for(by_level[0]).setCheckState(Qt.CheckState.Checked)
+                self.assertIsNotNone(dialog.variants[0].template)
                 save_watermark_management(directory, dialog.management)
                 self.assertEqual(len(list((Path(directory) / 'assets' / 'watermark_templates').glob('*.npz'))), 3)
                 count, templates = load_watermark_templates(directory)

@@ -1130,6 +1130,66 @@ Delete 키를 누르면 선택한 앵커가 삭제됩니다. Esc 키를 누르�
 <context>
     <name>DrawingPanel</name>
     <message>
+        <source>Filled with background color.</source>
+        <translation>배경색으로 채웠습니다.</translation>
+    </message>
+    <message>
+        <source>Filling requires a known flat background.</source>
+        <translation>단색 배경이 확인되어야 채울 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Sample selection canceled.</source>
+        <translation>샘플 선택을 취소했습니다.</translation>
+    </message>
+    <message>
+        <source>Sample collection restored.</source>
+        <translation>샘플 수집을 다시 적용했습니다.</translation>
+    </message>
+    <message>
+        <source>Sample cannot be collected.</source>
+        <translation>수집할 수 없는 샘플입니다.</translation>
+    </message>
+    <message>
+        <source>Identical sample already collected.</source>
+        <translation>이미 수집된 동일 샘플입니다.</translation>
+    </message>
+    <message>
+        <source>Sample could not be saved.</source>
+        <translation>샘플을 저장하지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>%1: White %2, dark %3, unknown %4. Restorable templates: %5.</source>
+        <translation>%1 · 흰색 %2개, 어두운 배경 %3개, 임의 배경 %4개 · 복원 가능 템플릿 %5개</translation>
+    </message>
+    <message>
+        <source>Automatic group</source>
+        <translation>자동 분류</translation>
+    </message>
+    <message>
+        <source>Known background: %1</source>
+        <translation>알려진 배경: %1</translation>
+    </message>
+    <message>
+        <source>Unknown background</source>
+        <translation>임의 배경</translation>
+    </message>
+    <message>
+        <source>Collected samples: %1. Restorable templates: %2.</source>
+        <translation>수집 샘플 %1개 · 복원 가능 템플릿 %2개</translation>
+    </message>
+    <message>
+        <source>Collected samples: %1. Collect white reference and diverse background samples.</source>
+        <translation>수집 샘플 %1개. 흰색 기준과 다양한 배경의 샘플을 수집하십시오.</translation>
+    </message>
+    <message>
+        <source>Sample collection undone.</source>
+        <translation>샘플 수집을 취소했습니다.</translation>
+    </message>
+    <message>
+        <source>Selected image source is unavailable.</source>
+        <translation>선택한 이미지 소스를 사용할 수 없습니다.</translation>
+    </message>
+    <message>
         <source>Template management save failed.</source>
         <translation>템플릿 관리 설정을 저장하지 못했습니다.</translation>
     </message>
@@ -1215,6 +1275,54 @@ Delete 키를 누르면 선택한 앵커가 삭제됩니다. Esc 키를 누르�
         <location filename="../../ballontranslator/ui/drawingpanel.py" line="1624"/>
         <source>Shape Erase</source>
         <translation>도형 지우기</translation>
+    </message>
+    <message>
+        <source>This sample variant is restorable.</source>
+        <translation>이 샘플의 변형은 복원할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>This sample variant needs more samples. See Manage Templates.</source>
+        <translation>이 샘플의 변형은 샘플이 더 필요합니다. 템플릿 관리에서 확인하십시오.</translation>
+    </message>
+    <message>
+        <source>This sample does not match its flat background. See Manage Templates.</source>
+        <translation>이 샘플은 기록된 단색 배경과 맞지 않습니다. 템플릿 관리에서 확인하십시오.</translation>
+    </message>
+    <message>
+        <source>Unknown background: the color around the mark is not uniform.</source>
+        <translation>알 수 없는 배경: 워터마크 주변 색이 균일하지 않습니다.</translation>
+    </message>
+    <message>
+        <source>A grayscale watermark needs a flat background around it.</source>
+        <translation>흑백 워터마크는 주변이 단색 배경이어야 합니다.</translation>
+    </message>
+    <message>
+        <source>Searching further for a template...</source>
+        <translation>템플릿을 더 넓게 찾는 중...</translation>
+    </message>
+    <message>
+        <source>Rotation %1°, width %2%, height %3%</source>
+        <translation>회전 %1°, 가로 %2%, 세로 %3%</translation>
+    </message>
+    <message>
+        <source>Grayscale watermark</source>
+        <translation>흑백 워터마크</translation>
+    </message>
+    <message>
+        <source>This looks like ordinary text. Select the grayscale watermark color to collect it anyway.</source>
+        <translation>일반 글자로 보입니다. 그래도 수집하려면 워터마크 색상을 흑백으로 선택하십시오.</translation>
+    </message>
+    <message>
+        <source>Method: background fill</source>
+        <translation>지우는 방법: 배경색 채우기</translation>
+    </message>
+    <message>
+        <source>Method: template restoration</source>
+        <translation>지우는 방법: 템플릿 복원</translation>
+    </message>
+    <message>
+        <source>There is no colored mark on a flat background to fill either.</source>
+        <translation>배경색으로 채울 만한 단색 배경 위의 컬러 워터마크도 없습니다.</translation>
     </message>
 </context>
 <context>
@@ -5300,6 +5408,54 @@ Each margin is capped at half the edit width or height, then limited to the padd
 <context>
     <name>RectPanel</name>
     <message>
+        <source>Fill after collecting</source>
+        <translation>수집 후 채우기</translation>
+    </message>
+    <message>
+        <source>Sample image (left), sample mask (right)</source>
+        <translation>샘플 이미지(왼쪽), 샘플 마스크(오른쪽)</translation>
+    </message>
+    <message>
+        <source>Collect Template Sample</source>
+        <translation>템플릿 샘플 수집</translation>
+    </message>
+    <message>
+        <source>Original image</source>
+        <translation>원본 이미지</translation>
+    </message>
+    <message>
+        <source>Current inpainted image</source>
+        <translation>현재 인페인팅 이미지</translation>
+    </message>
+    <message>
+        <source>Automatic background</source>
+        <translation>자동 배경 추정</translation>
+    </message>
+    <message>
+        <source>Known flat background</source>
+        <translation>알려진 단색 배경</translation>
+    </message>
+    <message>
+        <source>Unknown background</source>
+        <translation>임의 배경</translation>
+    </message>
+    <message>
+        <source>Automatic group</source>
+        <translation>자동 분류</translation>
+    </message>
+    <message>
+        <source>Fill with background after collecting</source>
+        <translation>수집 후 배경색으로 채우기</translation>
+    </message>
+    <message>
+        <source>Undo Sample Collection</source>
+        <translation>수집 취소</translation>
+    </message>
+    <message>
+        <source>Collect watermark sample too</source>
+        <translation>워터마크 샘플도 수집</translation>
+    </message>
+    <message>
         <source>Manage Templates</source>
         <translation>템플릿 관리</translation>
     </message>
@@ -5385,20 +5541,60 @@ Each margin is capped at half the edit width or height, then limited to the padd
         <translation>템플릿으로 복원</translation>
     </message>
     <message>
-        <source>Grayscale restored area</source>
-        <translation>복원 영역 흑백 변환</translation>
-    </message>
-    <message>
-        <source>Import Templates</source>
-        <translation>템플릿 가져오기</translation>
-    </message>
-    <message>
-        <source>Export Templates</source>
-        <translation>템플릿 내보내기</translation>
-    </message>
-    <message>
         <source>Automatic template</source>
         <translation>템플릿 자동 선택</translation>
+    </message>
+    <message>
+        <source>Also find rotated or resized marks</source>
+        <translation>회전·크기 변화도 찾기</translation>
+    </message>
+    <message>
+        <source>When no template matches as collected, search again with rotation up to 32 degrees and size from 60% to 170%. This also finds thin marks and takes a few seconds.</source>
+        <translation>수집한 모습 그대로 일치하는 템플릿이 없을 때만, 회전 32도 이내와 크기 60~170% 범위에서 다시 찾습니다. 선이 가는 워터마크도 찾으며, 몇 초 걸립니다.</translation>
+    </message>
+    <message>
+        <source>Restored color: Automatic</source>
+        <translation>복원 색상: 자동</translation>
+    </message>
+    <message>
+        <source>Restored color: Color</source>
+        <translation>복원 색상: 컬러</translation>
+    </message>
+    <message>
+        <source>Restored color: Grayscale</source>
+        <translation>복원 색상: 흑백</translation>
+    </message>
+    <message>
+        <source>Automatic keeps color if at least 5% of the page is colored, and otherwise removes leftover tints by turning the restored area gray.</source>
+        <translation>자동은 페이지에서 색이 있는 부분이 5% 이상이면 컬러를 유지하고, 그보다 적으면 복원한 자리를 흑백으로 바꿔 남은 색을 없앱니다.</translation>
+    </message>
+    <message>
+        <source>Watermark color: Automatic</source>
+        <translation>워터마크 색상: 자동</translation>
+    </message>
+    <message>
+        <source>Watermark color: Color</source>
+        <translation>워터마크 색상: 컬러</translation>
+    </message>
+    <message>
+        <source>Watermark color: Grayscale</source>
+        <translation>워터마크 색상: 흑백</translation>
+    </message>
+    <message>
+        <source>Automatic treats a mark as grayscale if less than 20% of it is colored, and skips dark text. For a grayscale mark, draw the rectangle around the mark alone on a flat background, preferably white, then set its opacity in Manage Templates.</source>
+        <translation>자동은 색이 있는 부분이 20% 미만이면 흑백 워터마크로 보고, 진한 글자는 수집하지 않습니다. 흑백 워터마크는 단색 배경(흰 배경 권장)에서 워터마크만 들어가게 사각형을 그린 다음, 템플릿 관리에서 불투명도를 지정하십시오.</translation>
+    </message>
+    <message>
+        <source>Erase Watermark</source>
+        <translation>워터마크 지우기</translation>
+    </message>
+    <message>
+        <source>Retry with the Other Method</source>
+        <translation>다른 방법으로 다시</translation>
+    </message>
+    <message>
+        <source>Undo the last watermark removal and repeat it, switching between background fill and template restoration.</source>
+        <translation>방금 지운 결과를 되돌리고, 배경색 채우기와 템플릿 복원을 바꿔서 다시 지웁니다.</translation>
     </message>
 </context>
 <context>
@@ -7635,6 +7831,74 @@ qipao,qipao2</translation>
 <context>
     <name>WatermarkManagerDialog</name>
     <message>
+        <source>Save and Import</source>
+        <translation>저장 후 가져오기</translation>
+    </message>
+    <message>
+        <source>Save and Export</source>
+        <translation>저장 후 내보내기</translation>
+    </message>
+    <message>
+        <source>More samples needed</source>
+        <translation>추가 샘플 필요</translation>
+    </message>
+    <message>
+        <source>Partially estimated</source>
+        <translation>일부 픽셀 추정 가능</translation>
+    </message>
+    <message>
+        <source>All backgrounds</source>
+        <translation>모든 배경</translation>
+    </message>
+    <message>
+        <source>All groups</source>
+        <translation>모든 그룹</translation>
+    </message>
+    <message>
+        <source>Unknown background</source>
+        <translation>임의 배경</translation>
+    </message>
+    <message>
+        <source>Ungrouped</source>
+        <translation>미분류</translation>
+    </message>
+    <message>
+        <source>Known backgrounds</source>
+        <translation>알려진 배경</translation>
+    </message>
+    <message>
+        <source>Estimated</source>
+        <translation>통계 추정</translation>
+    </message>
+    <message>
+        <source>Recoverable pixels</source>
+        <translation>복원 가능한 픽셀</translation>
+    </message>
+    <message>
+        <source>Alpha (left), confidence (right)</source>
+        <translation>알파(왼쪽), 신뢰도(오른쪽)</translation>
+    </message>
+    <message>
+        <source>White</source>
+        <translation>흰색</translation>
+    </message>
+    <message>
+        <source>Dark</source>
+        <translation>어두운 단색</translation>
+    </message>
+    <message>
+        <source>Other</source>
+        <translation>기타 단색</translation>
+    </message>
+    <message>
+        <source>Unknown</source>
+        <translation>임의 배경</translation>
+    </message>
+    <message>
+        <source>Collect a white reference and diverse background samples.</source>
+        <translation>흰색 기준과 다양한 배경 샘플을 수집하십시오.</translation>
+    </message>
+    <message>
         <source>Delete selected samples</source>
         <translation>선택 샘플 삭제</translation>
     </message>
@@ -7693,6 +7957,227 @@ qipao,qipao2</translation>
     <message>
         <source>Each group needs matching marks on contrasting backgrounds. Groups with insufficient samples will not appear here.</source>
         <translation>각 그룹에는 서로 다른 밝기의 배경에 찍힌 동일 워터마크가 필요합니다. 샘플이 부족한 그룹은 표시되지 않습니다.</translation>
+    </message>
+    <message>
+        <source>%1 excluded samples</source>
+        <translation>제외된 샘플 %1개</translation>
+    </message>
+    <message>
+        <source>%1 · %2 samples · %3/%4 restorable</source>
+        <translation>%1 · 샘플 %2개 · 복원 가능 %3/%4</translation>
+    </message>
+    <message>
+        <source>A group is one kind of watermark. Samples that overlap exactly form a variant, and each variant becomes a restoration template. Naming a group lets its variants share samples.</source>
+        <translation>그룹은 워터마크 한 종류입니다. 정확히 겹치는 샘플끼리 변형으로 묶이며, 변형마다 복원 템플릿이 하나씩 만들어집니다. 그룹 이름을 지정하면 변형끼리 샘플을 함께 사용합니다.</translation>
+    </message>
+    <message>
+        <source>All pixels (known backgrounds)</source>
+        <translation>전체 픽셀
+(알려진 배경)</translation>
+    </message>
+    <message>
+        <source>Also uses %1 samples from other variants of this group.</source>
+        <translation>같은 그룹의 다른 변형 샘플 %1개도 함께 사용합니다.</translation>
+    </message>
+    <message>
+        <source>Assign a group name so this variant can use samples from the other variants.</source>
+        <translation>그룹 이름을 지정하면 다른 변형의 샘플도 함께 사용할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Automatic group %1</source>
+        <translation>자동 분류 %1</translation>
+    </message>
+    <message>
+        <source>Confidence</source>
+        <translation>신뢰도</translation>
+    </message>
+    <message>
+        <source>Excluded samples</source>
+        <translation>제외된 샘플</translation>
+    </message>
+    <message>
+        <source>Excluded</source>
+        <translation>제외됨</translation>
+    </message>
+    <message>
+        <source>Groups and variants</source>
+        <translation>그룹과 변형</translation>
+    </message>
+    <message>
+        <source>Move to group</source>
+        <translation>그룹으로 이동</translation>
+    </message>
+    <message>
+        <source>No template</source>
+        <translation>템플릿 없음</translation>
+    </message>
+    <message>
+        <source>Not restorable yet. Collect it on a black or other dark flat background, or over %1 more artwork backgrounds.</source>
+        <translation>아직 복원할 수 없습니다. 검은색 등 어두운 단색 배경에서 수집하거나, 그림 위의 샘플을 %1개 더 수집하십시오.</translation>
+    </message>
+    <message>
+        <source>Not restorable yet. Collect this mark on a white background.</source>
+        <translation>아직 복원할 수 없습니다. 흰색 배경 위의 이 워터마크를 수집하십시오.</translation>
+    </message>
+    <message>
+        <source>Not restorable yet. The samples have too few dark pixels under the mark. Collect it on a black background or over dark artwork.</source>
+        <translation>아직 복원할 수 없습니다. 워터마크 아래의 어두운 픽셀이 부족합니다. 검은색 배경이나 어두운 그림 위에서 수집하십시오.</translation>
+    </message>
+    <message>
+        <source>Not used</source>
+        <translation>미사용</translation>
+    </message>
+    <message>
+        <source>On white</source>
+        <translation>흰 배경에서</translation>
+    </message>
+    <message>
+        <source>Opacity</source>
+        <translation>불투명도</translation>
+    </message>
+    <message>
+        <source>Restorable by estimation</source>
+        <translation>추정으로 복원 가능</translation>
+    </message>
+    <message>
+        <source>Restorable by estimation: %1% of the mark pixels are reliable and will be restored.</source>
+        <translation>추정으로 복원 가능: 워터마크 픽셀의 %1%를 신뢰할 수 있어 복원합니다.</translation>
+    </message>
+    <message>
+        <source>Restorable</source>
+        <translation>복원 가능</translation>
+    </message>
+    <message>
+        <source>Restorable: fitted from samples on known flat backgrounds.</source>
+        <translation>복원 가능: 알려진 단색 배경의 샘플로 계산했습니다.</translation>
+    </message>
+    <message>
+        <source>Samples: %1 enabled / %2 total · Restorable templates: %3</source>
+        <translation>샘플: 사용 %1개 / 전체 %2개 · 복원 가능 템플릿: %3개</translation>
+    </message>
+    <message>
+        <source>Samples: %1</source>
+        <translation>샘플: %1개</translation>
+    </message>
+    <message>
+        <source>Unchecked samples are not used. Check a sample to use it again.</source>
+        <translation>체크 해제한 샘플은 사용하지 않습니다. 다시 사용하려면 체크하십시오.</translation>
+    </message>
+    <message>
+        <source>Used</source>
+        <translation>사용</translation>
+    </message>
+    <message>
+        <source>Uses %1 of %2 samples shown below.</source>
+        <translation>아래 샘플 %2개 중 %1개를 사용합니다.</translation>
+    </message>
+    <message>
+        <source>Variant %1 of %2</source>
+        <translation>변형 %1/%2</translation>
+    </message>
+    <message>
+        <source>Variant %1 · %2 samples</source>
+        <translation>변형 %1 · 샘플 %2개</translation>
+    </message>
+    <message>
+        <source>White %1 · Dark %2 · Other %3 · Unknown %4</source>
+        <translation>흰색 %1 · 어두운 단색 %2 · 기타 단색 %3 · 임의 배경 %4</translation>
+    </message>
+    <message>
+        <source>Merge this group's variants into one template</source>
+        <translation>이 그룹의 변형을 하나의 템플릿으로 통합</translation>
+    </message>
+    <message>
+        <source>Merged · %1 samples</source>
+        <translation>통합 · 샘플 %1개</translation>
+    </message>
+    <message>
+        <source>On artwork</source>
+        <translation>그림 위</translation>
+    </message>
+    <message>
+        <source>%1 samples marked Mismatch do not match their recorded flat background. Uncheck them if restoration leaves stains.</source>
+        <translation>&quot;불일치&quot;로 표시된 샘플 %1개는 기록된 단색 배경과 맞지 않습니다. 복원 결과에 얼룩이 남으면 체크를 해제하십시오.</translation>
+    </message>
+    <message>
+        <source>Mismatch</source>
+        <translation>불일치</translation>
+    </message>
+    <message>
+        <source>The other samples of this mark contradict its flat background. Artwork under the mark was probably recorded as that color.</source>
+        <translation>이 워터마크의 다른 샘플들과 단색 배경이 맞지 않습니다. 워터마크 아래의 그림이 그 색으로 잘못 기록되었을 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Fits every sample of the group into one template. It restores every variant, slightly less exactly than a template of its own. An automatic group is given a name.</source>
+        <translation>그룹의 모든 샘플로 템플릿 하나를 만듭니다. 모든 변형을 복원하지만, 변형마다 만든 템플릿보다 약간 덜 정확합니다. 자동 그룹에는 이름이 붙습니다.</translation>
+    </message>
+    <message>
+        <source>Set opacity manually</source>
+        <translation>불투명도 직접 지정</translation>
+    </message>
+    <message>
+        <source>Use when the samples are not enough to fit the opacity. One sample on a flat background, preferably white, is enough. Adjust until the restored preview leaves no trace of the mark.</source>
+        <translation>샘플이 부족해 불투명도를 계산할 수 없을 때 사용합니다. 단색 배경 샘플 하나만 있으면 되고, 흰 배경이 가장 좋습니다. 복원 미리보기에 워터마크 흔적이 남지 않을 때까지 조절하십시오.</translation>
+    </message>
+    <message>
+        <source>Restored sample</source>
+        <translation>샘플 복원 결과</translation>
+    </message>
+    <message>
+        <source>Restorable with manual opacity</source>
+        <translation>직접 지정으로 복원 가능</translation>
+    </message>
+    <message>
+        <source>Set manually</source>
+        <translation>직접 지정</translation>
+    </message>
+    <message>
+        <source>Does not match</source>
+        <translation>일치하지 않음</translation>
+    </message>
+    <message>
+        <source>Not restorable yet. A manual opacity needs a sample on a flat background, preferably white.</source>
+        <translation>아직 복원할 수 없습니다. 불투명도를 직접 지정하려면 단색 배경(흰 배경 권장) 샘플이 필요합니다.</translation>
+    </message>
+    <message>
+        <source>Sample %1 restored with this template. Select a sample below to try another.</source>
+        <translation>샘플 %1을(를) 이 템플릿으로 복원한 결과입니다. 아래에서 다른 샘플을 선택해 확인할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Restorable with the opacity set manually. Too low leaves the mark visible, too high darkens its area. Judge it on artwork, because black backgrounds hide values that are too high.</source>
+        <translation>직접 지정한 불투명도로 복원합니다. 너무 낮으면 워터마크가 남고, 너무 높으면 그 자리가 어두워집니다. 검은 배경에서는 너무 높은 값이 드러나지 않으므로 그림 위 샘플로 판단하십시오.</translation>
+    </message>
+    <message>
+        <source>Watermark %1</source>
+        <translation>워터마크 %1</translation>
+    </message>
+    <message>
+        <source>Estimated from samples: unavailable</source>
+        <translation>샘플에서 추정한 값: 없음</translation>
+    </message>
+    <message>
+        <source>Collect the mark on a flat background, preferably white.</source>
+        <translation>단색 배경(흰 배경 권장)에서 워터마크를 수집하십시오.</translation>
+    </message>
+    <message>
+        <source>One background color only gives a lower bound. It is close to the real opacity if the mark contains black or a vivid color.</source>
+        <translation>배경색이 한 가지뿐이면 최솟값만 알 수 있습니다. 워터마크에 검은색이나 진한 색이 있으면 실제 값에 가깝습니다.</translation>
+    </message>
+    <message>
+        <source>A narrow range means that the whole mark shares one opacity, which is often a round number near the estimate. A wide range means that a single value does not fit it.</source>
+        <translation>범위가 좁으면 워터마크 전체의 불투명도가 같다는 뜻이며, 실제 값은 추정값에 가까운 딱 떨어지는 숫자인 경우가 많습니다. 범위가 넓으면 값 하나로는 맞지 않습니다.</translation>
+    </message>
+    <message>
+        <source>Estimated from samples: about %1% or more</source>
+        <translation>샘플에서 추정한 값: 약 %1% 이상</translation>
+    </message>
+    <message>
+        <source>Estimated from samples: %1% (most pixels %2–%3%)</source>
+        <translation>샘플에서 추정한 값: %1% (대부분 %2~%3%)</translation>
+    </message>
+    <message>
+        <source>Or set the opacity manually above, which needs only the white sample.</source>
+        <translation>또는 위에서 불투명도를 직접 지정하십시오. 흰 배경 샘플만 있으면 됩니다.</translation>
     </message>
 </context>
 </TS>

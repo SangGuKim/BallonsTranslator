@@ -1209,11 +1209,13 @@ class MainWindow(mainwindow_cls):
 
     def on_redo(self):
         self.st_manager.formatpanel.resolve_text_transform_edits_for_history_change()
-        self.canvas.redo()
+        if not self.drawingPanel.handle_collection_history(redo=True):
+            self.canvas.redo()
 
     def on_undo(self):
         self.st_manager.formatpanel.resolve_text_transform_edits_for_history_change()
-        self.canvas.undo()
+        if not self.drawingPanel.handle_collection_history():
+            self.canvas.undo()
 
     def on_page_search(self) -> None:
         if self.canvas.gv.isVisible():
@@ -1608,6 +1610,8 @@ class MainWindow(mainwindow_cls):
         if self.canvas.cancel_shape_fill():
             return
         if self.canvas.reset_brush_line():
+            return
+        if self.canvas.creating_normal_rect and self.drawingPanel.cancel_sample_selection():
             return
         if self.canvas.alpha_mask_edit_session.handle_escape():
             return
