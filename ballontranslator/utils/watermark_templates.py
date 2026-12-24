@@ -73,6 +73,7 @@ class WatermarkTemplate:
     sources: tuple[str, ...] = ()
     removal: str = 'auto'
     opaque_outline: bool = False
+    cleanup_detail: np.ndarray | None = None
 
     @property
     def colored(self) -> bool:
@@ -676,6 +677,24 @@ def _align(first: WatermarkSample, second: WatermarkSample, maximum_score: float
     return float(score), aligned, aligned_mask[y:y + h, x:x + w]
 
 
+def _small_cleanup_details(mask: np.ndarray, transmission: np.ndarray) -> np.ndarray | None:
+    """Keep small strokes supported by the contrasting backgrounds outside the fitted mask.
+
+    >>> mask = np.zeros((16, 16), bool)
+    >>> mask[5:11, 3:7] = True
+    >>> transmission = np.ones(mask.shape, np.float32)
+    >>> transmission[7:9, 10] = .8
+    >>> int(_small_cleanup_details(mask, transmission).sum())
+    2
+    """
+    distance = cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_C, 3)
+    plausible = ~mask & (transmission <= .90)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(plausible.astype(np.uint8), connectivity=8)
+    sizes = stats[:, cv2.CC_STAT_AREA]
+    detail = plausible & (distance <= 4) & (sizes[labels] >= 2) & (sizes[labels] <= 12)
+    return detail if detail.any() else None
+
+
 def _fit_samples(reference: WatermarkSample, aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]], name: str, label: str = '') -> WatermarkTemplate | None:
     backgrounds = np.asarray([sample.background for sample, _, _ in aligned], dtype=np.float32)
     if np.ptp(backgrounds.mean(axis=1)) < MIN_BACKGROUND_CONTRAST:
@@ -699,7 +718,8 @@ def _fit_samples(reference: WatermarkSample, aligned: list[tuple[WatermarkSample
     if not mask.any():
         return None
     return WatermarkTemplate(name, _chroma(reference.image), transmission, overlay, mask, label,
-                             sources=tuple(sample.name for sample, _, _ in aligned))
+                             sources=tuple(sample.name for sample, _, _ in aligned),
+                             cleanup_detail=_small_cleanup_details(mask, transmission))
 
 
 def _deviating_samples(aligned: list[tuple[WatermarkSample, np.ndarray, np.ndarray]]) -> set[str]:

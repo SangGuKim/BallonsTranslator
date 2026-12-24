@@ -99,7 +99,12 @@ def prepare_opaque_removal(crop: np.ndarray, template: WatermarkTemplate,
     size = 2 * FLAT_FRINGE + 1
     fringe = cv2.dilate(mark, np.ones((size, size), np.uint8)) > 0
     visible = crop[..., 3] != 0 if crop.shape[2] == 4 else True
-    fringe &= visible
+    detail = np.zeros(crop.shape[:2], bool)
+    if template.cleanup_detail is not None:
+        # A one-pixel rim removes the halo of the omitted stroke without widening the main mask.
+        detail[y:y + h, x:x + w] = cv2.dilate(template.cleanup_detail.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    detail &= visible
+    fringe = (fringe | detail) & visible
     fill = _fill_around_mark(crop, fringe)
     if fill is not None and fill[2]:
         return fill[0], fill[1], np.zeros_like(fringe)
@@ -109,6 +114,7 @@ def prepare_opaque_removal(crop: np.ndarray, template: WatermarkTemplate,
     if dilation and left.any():
         size = 2 * dilation + 1
         left = (cv2.dilate(left.astype(np.uint8), np.ones((size, size), np.uint8)) > 0) & visible
+    left |= detail & artwork
     return erased, (filled | left).astype(np.uint8) * 255, left
 
 

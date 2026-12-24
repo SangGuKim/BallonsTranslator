@@ -74,14 +74,16 @@ class _Mark:
         self.shape = template.mask.shape
         self.colored = template.colored
 
-    def place(self, placement: Placement, size: tuple[int, int]) -> tuple[int, int, np.ndarray] | None:
+    def place(self, placement: Placement, size: tuple[int, int], *,
+              pixels: np.ndarray | None = None) -> tuple[int, int, np.ndarray] | None:
         matrix = placement.matrix(self.shape)
         low, high = _bounds(matrix, self.shape)
         low, high = np.maximum(low, 0), np.minimum(high, (size[1], size[0]))
         if np.any(high - low < 8):
             return None
         matrix[:, 2] -= low
-        layers = cv2.warpAffine(self.layers, matrix, tuple(int(side) for side in high - low), flags=cv2.INTER_LINEAR)
+        layers = cv2.warpAffine(self.layers if pixels is None else pixels, matrix,
+                                tuple(int(side) for side in high - low), flags=cv2.INTER_LINEAR)
         return int(low[0]), int(low[1]), layers
 
 
@@ -226,8 +228,12 @@ def _match(image: np.ndarray, template: WatermarkTemplate, transform: bool,
             np.log(MIN_SCALE) - .1 <= value <= np.log(MAX_SCALE) + .1 for value in (placement.log_x, placement.log_y))):
         return None
     x, y, layers = mark.place(placement, image.shape[:2])
+    detail = None
+    if template.cleanup_detail is not None:
+        _, _, transformed = mark.place(placement, image.shape[:2], pixels=template.cleanup_detail.astype(np.uint8) * 255)
+        detail = transformed >= 128
     placed = replace(template, chroma=_chroma(layers[..., 1:]), transmission=1 - layers[..., 0],
-                     overlay=layers[..., 1:], mask=layers[..., 0] > .02)
+                     overlay=layers[..., 1:], mask=layers[..., 0] > .02, cleanup_detail=detail)
     return ContourMatch(template, placed, (x, y), placement, strength)
 
 

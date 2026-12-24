@@ -157,7 +157,9 @@ only part of the mark. Fixed-position scans also record repeated bright neutral
 strokes over darker surroundings as outline evidence on the measured sample.
 Rectangle automatic removal and batch removal use the same policy. A forced
 inverse uses the fitted model directly. Fill and inpaint fills locally flat areas and applies the rectangle dilation setting
-only to the mask sent to the drawing inpainter. Rectangle processing uses the existing worker and commits the filled
+only to the mask sent to the drawing inpainter. Contrasting flat samples can also
+identify small omitted strokes near the template. Each gains a one-pixel rim
+independent of the main mask dilation. Rectangle processing uses the existing worker and commits the filled
 and inpainted pixels as one edit after source validation. For batch processing,
 the prepared non-prompt model is shared behind a lock and inpainted pages are
 listed for review.
