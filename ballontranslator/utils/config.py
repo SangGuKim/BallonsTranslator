@@ -284,7 +284,6 @@ class DrawPanelConfig(Config):
     rectool_method: int = 0
     rectool_template_grayscale: str = 'auto'
     rectool_template_transform: bool = False
-    rectool_collect_on_fill: bool = True
     rectool_sample_original: bool = True
     rectool_sample_fill: bool = False
     rectool_sample_grayscale: str = 'auto'
@@ -297,7 +296,7 @@ class DrawPanelConfig(Config):
     shape_border_color: str = '#000000'
 
     def __post_init__(self) -> None:
-        for name, default in (('rectool_collect_on_fill', True), ('rectool_sample_original', True), ('rectool_sample_fill', False),
+        for name, default in (('rectool_sample_original', True), ('rectool_sample_fill', False),
                               ('rectool_template_transform', False)):
             if not isinstance(getattr(self, name), bool):
                 LOGGER.warning('Discard invalid drawpanel.%s config.', name)

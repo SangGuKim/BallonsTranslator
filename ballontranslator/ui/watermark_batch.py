@@ -26,8 +26,8 @@ from .drawingpanel import _RECT_PADDING, _fill_around_mark, _finish_restoration,
 AREA_MARGIN = 24
 # Each worker holds a few full pages.
 MAX_WORKERS = 4
-# An opaque mark has a soft edge a little wider than its template.
-OPAQUE_MARGIN = 3
+# Ignore the compression fringe when deciding whether the surrounding paper is flat.
+FLAT_FRINGE = 3
 
 # Called with an image crop, the mask to redraw, and inpainter options.
 Inpaint = Callable[..., np.ndarray]
@@ -88,23 +88,39 @@ def _fill_flat_parts(image: np.ndarray, mark: np.ndarray) -> tuple[np.ndarray, n
     return filled, left
 
 
-def _erase_opaque(crop: np.ndarray, mark: np.ndarray, page: np.ndarray, origin: tuple[int, int], grayscale: bool,
-                  inpaint: Inpaint) -> tuple[np.ndarray, np.ndarray, bool]:
-    """Fill a mark that hides the artwork where it lies on a plain color, and inpaint the rest.
+def prepare_opaque_removal(crop: np.ndarray, template: WatermarkTemplate,
+                           position: tuple[int, int], dilation: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Expand the placed mark, fill flat regions, and return the remaining inference mask."""
+    x, y = position
+    h, w = template.mask.shape
+    mark = np.zeros(crop.shape[:2], np.uint8)
+    mark[y:y + h, x:x + w] = template.mask
 
-    Returns the erased crop, its mask, and whether the model was used.
-    """
-    size = 2 * OPAQUE_MARGIN + 1
-    mark = cv2.dilate(mark.astype(np.uint8), np.ones((size, size), np.uint8)) > 0
-    if crop.shape[2] == 4:
-        mark &= crop[..., 3] != 0
-    fill = _fill_around_mark(crop, mark)
+    size = 2 * FLAT_FRINGE + 1
+    fringe = cv2.dilate(mark, np.ones((size, size), np.uint8)) > 0
+    visible = crop[..., 3] != 0 if crop.shape[2] == 4 else True
+    fringe &= visible
+    fill = _fill_around_mark(crop, fringe)
     if fill is not None and fill[2]:
-        return fill[0], fill[1], False
-    erased, left = _fill_flat_parts(crop, mark)
-    selected = mark.astype(np.uint8) * 255
+        return fill[0], fill[1], np.zeros_like(fringe)
+    erased, artwork = _fill_flat_parts(crop, fringe)
+    filled = fringe & ~artwork
+    left = (mark > 0) & artwork
+    if dilation and left.any():
+        size = 2 * dilation + 1
+        left = (cv2.dilate(left.astype(np.uint8), np.ones((size, size), np.uint8)) > 0) & visible
+    return erased, (filled | left).astype(np.uint8) * 255, left
+
+
+def _erase_opaque(crop: np.ndarray, template: WatermarkTemplate, position: tuple[int, int],
+                  page: np.ndarray, origin: tuple[int, int], grayscale: bool,
+                  inpaint: Inpaint | None, dilation: int) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Complete an opaque crop with the batch worker's drawing model."""
+    erased, selected, left = prepare_opaque_removal(crop, template, position, dilation)
     if not left.any():
         return erased, selected, False
+    if inpaint is None:
+        raise ValueError('A drawing inpainter is required for this watermark')
     x, y = origin
     h, w = left.shape
     # The model needs more surroundings than the crop, with the filled parts in place.
@@ -122,7 +138,7 @@ def _erase_opaque(crop: np.ndarray, mark: np.ndarray, page: np.ndarray, origin: 
 
 
 def erase_page(source: np.ndarray, image: np.ndarray, mask: np.ndarray, locator: WatermarkLocator,
-               *, redo: bool, color_mode: str, inpaint: Inpaint | None = None) -> tuple[bool, bool, list[ErasedArea]]:
+               *, redo: bool, color_mode: str, inpaint: Inpaint | None = None, dilation: int = 3) -> tuple[bool, bool, list[ErasedArea]]:
     """Erase every located mark in ``image`` and ``mask``, in place.
 
     With ``redo`` marks are located and erased on the untouched ``source``, so
@@ -137,24 +153,24 @@ def erase_page(source: np.ndarray, image: np.ndarray, mask: np.ndarray, locator:
     found = locator.locate(base)
     for template, (x, y) in found:
         h, w = template.mask.shape
-        x1, y1 = max(0, x - AREA_MARGIN), max(0, y - AREA_MARGIN)
-        x2, y2 = min(base.shape[1], x + w + AREA_MARGIN), min(base.shape[0], y + h + AREA_MARGIN)
+        margin = max(AREA_MARGIN, dilation) if template.uses_inpaint else AREA_MARGIN
+        x1, y1 = max(0, x - margin), max(0, y - margin)
+        x2, y2 = min(base.shape[1], x + w + margin), min(base.shape[0], y + h + margin)
         crop = base[y1:y2, x1:x2].copy()
-        if template.opaque and inpaint is not None:
-            mark = np.zeros(crop.shape[:2], bool)
-            mark[y - y1:y - y1 + h, x - x1:x - x1 + w] = template.mask
-            erased, selected, used = _erase_opaque(crop, mark, image, (x1, y1), grayscale, inpaint)
+        if template.uses_inpaint:
+            erased, selected, used = _erase_opaque(crop, template, (x - x1, y - y1), image,
+                                                   (x1, y1), grayscale, inpaint, dilation)
             redrawn |= used
         else:
             result = template.restore(crop, (x - x1, y - y1))
             if result is None:
                 continue
             restored, selected = result
-            fill = _fill_around_mark(crop, selected > 0, restored)
+            fill = _fill_around_mark(crop, selected > 0, restored) if template.removal == 'auto' else None
             if fill is not None and fill[2]:
                 erased, selected = fill[:2]
             else:
-                erased, selected = _finish_restoration(restored, selected, grayscale, clean=True)
+                erased, selected = _finish_restoration(restored, selected, grayscale, clean=template.removal == 'auto')
         old_image, old_mask = image[y1:y2, x1:x2].copy(), mask[y1:y2, x1:x2].copy()
         if redo:
             # Also reset what an earlier removal painted around the mark, but
@@ -278,7 +294,7 @@ def run_batch(names: list[str], task: Callable[[str], None], title: str, parent)
 
 
 def erase_all_pages(project: ProjImgTrans, templates: list[WatermarkTemplate], *, redo: bool, color_mode: str,
-                    title: str, parent, inpaint: Inpaint | None = None) -> EraseBatch:
+                    title: str, parent, inpaint: Inpaint | None = None, dilation: int = 3) -> EraseBatch:
     """Erase the marks on all pages. The current page is only computed, so that the canvas can apply it."""
     model_lock = Lock()
 
@@ -298,7 +314,7 @@ def erase_all_pages(project: ProjImgTrans, templates: list[WatermarkTemplate], *
     def erase(name: str) -> None:
         source, image, mask = arrays if name == current else _load_page(project, name)
         found, redrawn, areas = erase_page(source, image, mask, locator, redo=redo, color_mode=color_mode,
-                                           inpaint=inpaint_one if inpaint is not None else None)
+                                           inpaint=inpaint_one if inpaint is not None else None, dilation=dilation)
         if not found:
             missing.append(name)
         elif areas:

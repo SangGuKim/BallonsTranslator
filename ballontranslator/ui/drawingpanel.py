@@ -27,8 +27,8 @@ from ballontranslator.utils.imgproc_utils import (
 )
 from ballontranslator.utils.textblock_mask import canny_flood, connected_canny_flood, region_mask
 from ballontranslator.utils.watermark_templates import (
-    WatermarkTemplate, store_watermark_sample, prepare_watermark_sample, save_watermark_sample,
-    load_watermark_templates, restore_watermark,
+    WatermarkTemplate, prepare_watermark_sample, save_watermark_sample,
+    load_watermark_templates, locate_watermark,
     load_watermark_management, load_watermark_samples, suggest_watermark_group,
     analyze_watermark_samples, watermark_group_names, supersede_watermark_samples,
     export_watermark_samples, import_watermark_samples, save_watermark_management, delete_watermark_samples,
@@ -1017,11 +1017,15 @@ class RectPanel(Widget):
             self.tr('Use Existing Mask'),
             self.tr('Fill with Background Color'),
             self.tr('Color Component Mask'),
-            self.tr('Restore from Template'),
-            self.tr('Collect Template Sample'),
-            self.tr('Erase Watermark'),
+            self.tr('Watermark'),
         ])
         self.methodComboBox.activated.connect(self.on_inpaint_seg_method_changed)
+        self.watermark_action = QComboBox(self)
+        self.watermark_action.addItem(self.tr('Automatic removal'), ERASE_WATERMARK_METHOD)
+        self.watermark_action.addItem(self.tr('Restore from Template'), 5)
+        self.watermark_action.addItem(self.tr('Collect Template Sample'), 6)
+        self.watermark_action.activated.connect(self.on_inpaint_seg_method_changed)
+        self.watermark_action.currentIndexChanged.connect(self._sync_template_controls)
         self.templateComboBox = QComboBox(self)
         self.templateComboBox.setIconSize(QSize(28, 28))
         self.templateComboBox.addItem(self.tr('Automatic template'), None)
@@ -1105,11 +1109,7 @@ class RectPanel(Widget):
         for control in (self.sample_all_pages, self.sample_source, self.sample_background, self.sample_group, self.sample_color_mode,
                         self.sample_fill, self.sample_preview, self.sample_undo):
             sample_layout.addWidget(control)
-        self.collect_on_fill = QCheckBox(self.tr('Collect watermark sample too'))
-        self.collect_on_fill.setChecked(pcfg.drawpanel.rectool_collect_on_fill)
-        self.collect_on_fill.toggled.connect(self._sample_options_changed)
         self.sample_options.hide()
-        self.collect_on_fill.hide()
         self.templateComboBox.hide()
         self.template_status.hide()
         self.methodComboBox.currentIndexChanged.connect(self._sync_template_controls)
@@ -1152,8 +1152,8 @@ class RectPanel(Widget):
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(self.inpainter_selector)
         layout.addLayout(glayout)
+        layout.addWidget(self.watermark_action)
         layout.addWidget(self.templateComboBox)
-        layout.addWidget(self.collect_on_fill)
         layout.addWidget(self.sample_options)
         layout.addWidget(self.template_status)
         layout.addWidget(self.erase_retry_btn)
@@ -1167,32 +1167,46 @@ class RectPanel(Widget):
         layout.setSpacing(14)
         self.on_use_mask_changed()
 
+    def method(self) -> int:
+        """Return the stable saved method, independent of its visible combo index."""
+        index = self.methodComboBox.currentIndex()
+        return self.watermark_action.currentData() if index == 5 else index
+
+    def set_method(self, method: int) -> None:
+        with QSignalBlocker(self.methodComboBox), QSignalBlocker(self.watermark_action):
+            if method >= 5:
+                self.watermark_action.setCurrentIndex(self.watermark_action.findData(method))
+                self.methodComboBox.setCurrentIndex(5)
+            else:
+                self.methodComboBox.setCurrentIndex(method)
+        self._sync_template_controls()
+
     def _sync_template_controls(self) -> None:
-        erasing = self.use_mask_checker.isChecked() and self.methodComboBox.currentIndex() == ERASE_WATERMARK_METHOD
-        enabled = erasing or (self.use_mask_checker.isChecked() and self.methodComboBox.currentIndex() == 5)
+        use_mask = self.use_mask_checker.isChecked()
+        method = self.method()
+        watermark = use_mask and method >= 5
+        erasing = watermark and method == ERASE_WATERMARK_METHOD
+        restoring = watermark and method in (5, ERASE_WATERMARK_METHOD)
+        collecting = watermark and method == 6
+        self.watermark_action.setVisible(watermark)
         for button in (self.erase_retry_btn, self.erase_all_btn, self.erase_all_undo_btn):
             button.setVisible(erasing)
-        self.templateComboBox.setVisible(enabled)
-        self.template_transform_checker.setVisible(enabled)
-        self.template_color_mode.setVisible(enabled)
-        collecting = self.use_mask_checker.isChecked() and self.methodComboBox.currentIndex() == 6
-        filling = self.use_mask_checker.isChecked() and self.methodComboBox.currentIndex() == 3
+        self.templateComboBox.setVisible(restoring)
+        self.template_transform_checker.setVisible(restoring)
+        self.template_color_mode.setVisible(restoring)
         self.sample_options.setVisible(collecting)
-        self.collect_on_fill.setVisible(filling)
         self.autoChecker.setVisible(not collecting)
         self.inpaint_btn.setVisible(not collecting and not self.autoChecker.isChecked())
         self.delete_btn.setVisible(not collecting and not self.autoChecker.isChecked())
-        self.template_manage_btn.setVisible(enabled or collecting or filling)
-        self.template_status.setVisible(enabled or collecting or filling)
-        self.dilate_label.setEnabled(self.use_mask_checker.isChecked() and not enabled)
-        self.dilate_slider.setEnabled(self.use_mask_checker.isChecked() and not enabled)
-        self.dilateSpinBox.setEnabled(self.use_mask_checker.isChecked() and not enabled)
+        self.template_manage_btn.setVisible(watermark)
+        self.template_status.setVisible(watermark)
+        for control in (self.dilate_label, self.dilate_slider, self.dilateSpinBox):
+            control.setEnabled(use_mask)
 
     def _sample_options_changed(self, value: int | bool) -> None:
         pcfg.drawpanel.rectool_sample_original = self.sample_source.currentIndex() == 0
         pcfg.drawpanel.rectool_sample_fill = self.sample_fill.isChecked()
         pcfg.drawpanel.rectool_sample_grayscale = self.sample_color_mode.currentData()
-        pcfg.drawpanel.rectool_collect_on_fill = self.collect_on_fill.isChecked()
         self.mask_changed.emit()
 
     def _on_template_transform_changed(self, enabled: bool) -> None:
@@ -1203,7 +1217,10 @@ class RectPanel(Widget):
         pcfg.drawpanel.rectool_template_grayscale = self.template_color_mode.currentData()
 
     def on_inpaint_seg_method_changed(self) -> None:
-        pcfg.drawpanel.rectool_method = self.methodComboBox.currentIndex()
+        method = self.method()
+        if pcfg.drawpanel.rectool_method != method:
+            self.template_status.clear()
+        pcfg.drawpanel.rectool_method = method
         self.mask_changed.emit()
 
     def on_use_mask_changed(self) -> None:
@@ -1221,7 +1238,7 @@ class RectPanel(Widget):
         self._sync_template_controls()
 
     def auto(self) -> bool:
-        return self.autoChecker.isChecked() and self.methodComboBox.currentIndex() != 6
+        return self.autoChecker.isChecked() and (not self.use_mask_checker.isChecked() or self.method() != 6)
 
     def post_process_mask(self, mask: np.ndarray) -> np.ndarray:
         if mask is None:
@@ -1282,7 +1299,7 @@ class DrawingPanel(Widget):
         self._last_erase: tuple[int, dict] | None = None
         self._erase_batch: EraseBatch | None = None
         # Templates and options of a batch that waits for the inpainting model.
-        self._pending_erase: tuple[str, list[WatermarkTemplate], bool] | None = None
+        self._pending_erase: tuple[str, list[WatermarkTemplate], bool, int] | None = None
         self._template_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='watermark-template-search')
         self.destroyed.connect(
             lambda _obj=None, executor=self._template_executor:
@@ -1814,7 +1831,7 @@ class DrawingPanel(Widget):
         
         self.rectPanel.dilate_slider.setValue(config.recttool_dilate_ksize)
         self.rectPanel.autoChecker.setChecked(config.rectool_auto)
-        self.rectPanel.methodComboBox.setCurrentIndex(config.rectool_method)
+        self.rectPanel.set_method(config.rectool_method)
         self.rectPanel.template_color_mode.setCurrentIndex(
             self.rectPanel.template_color_mode.findData(config.rectool_template_grayscale)
         )
@@ -1822,7 +1839,6 @@ class DrawingPanel(Widget):
         self.rectPanel.sample_color_mode.setCurrentIndex(
             self.rectPanel.sample_color_mode.findData(config.rectool_sample_grayscale)
         )
-        self.rectPanel.collect_on_fill.setChecked(config.rectool_collect_on_fill)
         self.rectPanel.sample_source.setCurrentIndex(0 if config.rectool_sample_original else 1)
         self.rectPanel.sample_fill.setChecked(config.rectool_sample_fill)
         self.rectPanel.use_mask_checker.setChecked(config.rectool_use_mask)
@@ -2347,7 +2363,7 @@ class DrawingPanel(Widget):
 
     def _is_collecting_sample(self) -> bool:
         return (self.canvas.drawMode() and self.currentTool is self.rectTool
-                and self.rectPanel.methodComboBox.currentIndex() == 6
+                and self.rectPanel.method() == 6
                 and self.rectPanel.use_mask_checker.isChecked())
 
     def cancel_sample_selection(self) -> bool:
@@ -2637,13 +2653,15 @@ class DrawingPanel(Widget):
             self._refresh_sample_undo_button()
             if self.canvas.imgtrans_proj.directory != self._sample_group_project_dir:
                 self._update_sample_groups()
+        elif self._page_scan is not None:
+            self._cancel_page_scan()
         if self.rect_inpaint_dict is None:
             return
         self._cancel_template_search()
         request = self.rect_inpaint_dict
         x1, y1, x2, y2 = request['inpaint_rect']
         use_mask = self.rectPanel.use_mask_checker.isChecked()
-        method_index = self.rectPanel.methodComboBox.currentIndex()
+        method_index = self.rectPanel.method()
         if use_mask and method_index == 6:
             self._update_sample_preview(request)
             return
@@ -2653,6 +2671,9 @@ class DrawingPanel(Widget):
         template_restore = erase or (use_mask and method_index == 5)
         request['template_restored'] = None
         request['erase_results'] = None
+        request.pop('watermark_inpaint', None)
+        request.pop('watermark_fill', None)
+        request.pop('watermark_placement', None)
         if template_restore:
             project_dir = self.canvas.imgtrans_proj.directory
             selector = self.rectPanel.templateComboBox
@@ -2671,22 +2692,19 @@ class DrawingPanel(Widget):
                         selector.addItem(icon, f'{template.label or template.name} ({w} × {h})', template.name)
                     selector.setCurrentIndex(max(0, selector.findData(previous)))
             sample_count, templates = self._watermark_templates
-            result = restore_watermark(request['img'], templates, selector.currentData())
+            match = locate_watermark(request['img'], templates, selector.currentData())
             self.inpaint_mask_array = np.zeros(request['img'].shape[:2], np.uint8)
-            filled = _fill_unmatched_mark(request['img']) if erase and result is None else None
-            if result is not None:
-                name, restored, mask = result
-                label = next((template.label for template in templates if template.name == name), '')
-                self._stage_restoration(request, restored, mask, self.tr('Matched template: %1').replace('%1', label or name), erase)
-            elif filled is not None:
+            matched = match is not None and self._stage_watermark_match(
+                request, *match, self.tr('Matched template: %1').replace('%1', match[0].label or match[0].name), erase)
+            if match is None and erase and (filled := _fill_unmatched_mark(request['img'])) is not None:
                 request['erase_results'] = {'fill': filled}
                 request['erase_match'] = ''
                 self._show_erase_result(request, 'fill')
-            elif not templates:
+            elif not matched and not templates:
                 self.rectPanel.template_status.setText(self.tr('Collected samples: %1. Collect white reference and diverse background samples.').replace('%1', str(sample_count)))
-            elif self._start_template_search(request, templates, selector.currentData()):
+            elif not matched and self._start_template_search(request, templates, selector.currentData()):
                 self.rectPanel.template_status.setText(self.tr('Searching further for a template...'))
-            else:
+            elif not matched:
                 self._show_no_template(erase)
             request.update(use_mask=True, need_inpaint=False, bground_rgb=[0, 0, 0],
                            ballon_mask=self.inpaint_mask_array, fill_color=None, color_mask=False,
@@ -2732,6 +2750,29 @@ class DrawingPanel(Widget):
         if erase:
             status += '\n' + self.tr('There is no colored mark on a flat background to fill either.')
         self.rectPanel.template_status.setText(status)
+
+    def _stage_watermark_match(self, request: dict, template: WatermarkTemplate, position: tuple[int, int],
+                               status: str, erase: bool) -> bool:
+        """Stage a placed template while its full footprint is still available."""
+        if template.uses_inpaint and (erase or template.removal == 'inpaint'):
+            from .watermark_batch import prepare_opaque_removal
+
+            filled, selected, left = prepare_opaque_removal(
+                request['img'], template, position, self.rectPanel.dilate_slider.value())
+            if not selected.any():
+                return False
+            request['template_restored'] = filled
+            request['watermark_fill'] = True
+            request['watermark_placement'] = template, position, status, erase
+            request['watermark_inpaint'] = left if left.any() else None
+            self.inpaint_mask_array = selected
+            self.rectPanel.template_status.setText(status)
+            return True
+        result = template.restore(request['img'], position)
+        if result is None:
+            return False
+        self._stage_restoration(request, *result, status, erase and template.removal == 'auto')
+        return True
 
     def _stage_restoration(self, request: dict, restored: np.ndarray, mask: np.ndarray, match: str, erase: bool) -> None:
         """Stage a matched template, or background fill if erasing and the area is flat."""
@@ -2793,7 +2834,7 @@ class DrawingPanel(Widget):
         if not any(template.colored for template in templates):
             status.setText(self.tr('No colored template is available. Collect samples first.'))
             return
-        opaque = any(template.colored and template.opaque for template in templates)
+        opaque = any(template.colored and template.uses_inpaint for template in templates)
         if opaque and is_promptable_inpainter(pcfg.drawpanel.inpainter):
             # Prompted models are slow or paid, and may redraw more than asked.
             status.setText(self.tr('A watermark hides the artwork completely. Select an inpainter without a prompt, '
@@ -2819,7 +2860,7 @@ class DrawingPanel(Widget):
             again = redo.isChecked()
         finally:
             question.deleteLater()
-        self._pending_erase = project.directory, templates, again
+        self._pending_erase = project.directory, templates, again, self.rectPanel.dilate_slider.value()
         if not opaque:
             self._run_pending_erase()
         elif not self.module_manager.prepare_draw_inpainter(self._run_pending_erase, self._cancel_pending_erase):
@@ -2838,13 +2879,13 @@ class DrawingPanel(Widget):
         status = self.rectPanel.template_status
         if pending is None or pending[0] != project.directory:
             return
-        _, templates, again = pending
-        opaque = any(template.colored and template.opaque for template in templates)
+        _, templates, again, dilation = pending
+        opaque = any(template.colored and template.uses_inpaint for template in templates)
         self._finish_inpaint()
         self.canvas.image_edit_mode = ImageEditMode.RectTool
         batch = erase_all_pages(project, templates, redo=again, color_mode=self.rectPanel.template_color_mode.currentData(),
                                 title=self.tr('Erasing watermarks: '), parent=self.window(),
-                                inpaint=self.module_manager.inpainter.inpaint if opaque else None)
+                                inpaint=self.module_manager.inpainter.inpaint if opaque else None, dilation=dilation)
         for area in batch.pages.get(project.current_img, ()):
             self.canvas.push_undo_command(InpaintUndoCommand(self.canvas, area.image, area.mask, list(area.rect)))
         if batch.pages:
@@ -2956,20 +2997,19 @@ class DrawingPanel(Widget):
         except Exception:
             LOGGER.exception('Failed to search for a watermark template.')
             match = None
-        result = match.placed.restore(request['img'], match.position) if match is not None else None
-        erase = self.rectPanel.methodComboBox.currentIndex() == ERASE_WATERMARK_METHOD
-        if result is None:
-            self._show_no_template(erase)
-        else:
+        erase = self.rectPanel.method() == ERASE_WATERMARK_METHOD
+        if match is not None:
             status = self.tr('Matched template: %1').replace('%1', match.template.label or match.template.name)
             place = match.placement
             if any((place.degrees, place.log_x, place.log_y)):
                 status += '\n' + (self.tr('Rotation %1°, width %2%, height %3%').replace('%1', f'{place.degrees:.1f}')
                                   .replace('%2', str(round(100 * exp(place.log_x)))).replace('%3', str(round(100 * exp(place.log_y)))))
-            self._stage_restoration(request, *result, status, erase)
-            request['ballon_mask'] = self.inpaint_mask_array
-            self._update_rect_mask_preview()
-            self._refresh_erase_retry()
+            if self._stage_watermark_match(request, match.placed, match.position, status, erase):
+                request['ballon_mask'] = self.inpaint_mask_array
+                self._update_rect_mask_preview()
+                self._refresh_erase_retry()
+        if request.get('template_restored') is None:
+            self._show_no_template(erase)
         if search.run_when_found:
             # Not immediate: the page may have changed during the search.
             self.inpaintRect(request)
@@ -2986,7 +3026,6 @@ class DrawingPanel(Widget):
             return
         # Consume the selection before dispatch. Space can repeat while the
         # preview is still visible, including during module preparation.
-        selection_mask = self.inpaint_mask_array
         self.rect_inpaint_dict = None
         self.inpaint_mask_array = None
         img = inpaint_dict['img']
@@ -3020,6 +3059,15 @@ class DrawingPanel(Widget):
                 project = self.canvas.imgtrans_proj
                 page = project.img_array if project.img_array is not None else project.inpainted_array
                 color_mode = 'color' if _is_color_page(page) else 'grayscale'
+            if (left := inpaint_dict.get('watermark_inpaint')) is not None:
+                rect = inpaint_dict['inpaint_rect']
+                draw = self._masked_draw_request(rect, left.astype(np.uint8) * 255)
+                draw['edit_rect'] = rect
+                draw['watermark_finish'] = restored, mask, color_mode == 'grayscale'
+                self.runInpaint(draw)
+                return
+            if inpaint_dict.get('watermark_fill'):
+                color_mode = 'color'
             restored, mask = _finish_restoration(restored, mask, color_mode == 'grayscale',
                                                  clean=erasing and inpaint_dict['erase_choice'] == 'restore')
             command = InpaintUndoCommand(
@@ -3033,16 +3081,9 @@ class DrawingPanel(Widget):
         elif fill_color is not None:
             selected = mask > 0
             if np.any(selected):
-                sample = None
-                directory = self.canvas.imgtrans_proj.directory
-                if self.rectPanel.collect_on_fill.isChecked():
-                    sample = store_watermark_sample(directory, img, fill_color, selection_mask)
-                    self.rectPanel.template_status.setText(self.tr('Watermark sample collected.') if sample else self.tr('No new watermark sample.'))
                 filled = img.copy()
                 filled[..., :3][selected] = fill_color
                 command = InpaintUndoCommand(self.canvas, filled, mask, inpaint_dict['inpaint_rect'], merge_existing_mask=True)
-                if sample is not None:
-                    command = WatermarkSampleUndoCommand(directory, sample, self._watermark_changed, command)
                 self.canvas.push_undo_command(command)
             self._finish_inpaint()
         elif full_local_rect:
@@ -3078,6 +3119,10 @@ class DrawingPanel(Widget):
 
     def on_rectool_ksize_changed(self) -> None:
         pcfg.drawpanel.recttool_dilate_ksize = self.rectPanel.dilate_slider.value()
+        request = self.rect_inpaint_dict
+        if request is not None and (placement := request.get('watermark_placement')) is not None:
+            self._stage_watermark_match(request, *placement)
+            request['ballon_mask'] = self.inpaint_mask_array
         self._update_rect_mask_preview()
 
     def _update_rect_mask_preview(self) -> None:

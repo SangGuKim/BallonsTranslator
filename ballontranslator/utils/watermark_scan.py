@@ -57,11 +57,12 @@ def _find_mark(page: np.ndarray, reference: np.ndarray, rect: tuple[int, int, in
     return pixels.copy() if .5 < strength < 2 else None
 
 
-def _flat_samples(white: np.ndarray, black: np.ndarray, mask: np.ndarray) -> tuple[WatermarkSample, ...]:
+def _flat_samples(white: np.ndarray, black: np.ndarray, mask: np.ndarray, *, opaque_outline: bool = False) -> tuple[WatermarkSample, ...]:
     samples = []
     for pixels, level in ((white, 255), (black, 0)):
         image = np.clip(np.rint(pixels), 0, 255).astype(np.uint8)
-        sample = prepare_watermark_sample(image, np.full(3, level, np.uint8), mask.astype(np.uint8) * 255)
+        sample = prepare_watermark_sample(image, np.full(3, level, np.uint8), mask.astype(np.uint8) * 255,
+                                          opaque_outline=opaque_outline and level == 0)
         if sample is None:
             return ()
         samples.append(sample)
@@ -81,6 +82,29 @@ def _reduce(found: list[np.ndarray], reduce: Callable[[np.ndarray], np.ndarray])
     """Combine the pages a few rows at a time, since all of them as floats would take gigabytes."""
     rows = range(0, found[0].shape[0], 32)
     return np.concatenate([reduce(np.stack([pixels[row:row + 32] for pixels in found]).astype(np.float32)) for row in rows], axis=1)
+
+
+def _measured_bright_outline(pages: list[np.ndarray], mask: np.ndarray) -> bool:
+    """Find bright neutral strokes that repeat in the same pixels over darker artwork.
+
+    The interpolated surround is evidence for local contrast, not a restoration.
+    Require repeat observations so a page's own bright line cannot trigger the policy.
+    >>> mask = np.zeros((24, 40), bool)
+    >>> mask[8:16, 8:32] = True
+    >>> page = np.full((24, 40, 3), 40, np.uint8)
+    >>> page[9:12, 10:30] = 235
+    >>> _measured_bright_outline([page, page, page], mask)
+    True
+    """
+    support = np.zeros(mask.shape, np.uint16)
+    hole = mask.astype(np.uint8)
+    for page in pages:
+        gray = np.rint(page.mean(axis=2)).astype(np.uint8)
+        background = cv2.inpaint(gray, hole, 4, cv2.INPAINT_NS)
+        contrast = gray.astype(np.int16) - background
+        support += mask & (background < 155) & (gray > 150) & (contrast > 48) & (np.ptp(page, axis=2) < 30)
+    repeated = support >= 3
+    return bool(np.count_nonzero(repeated) >= max(16, np.count_nonzero(mask) * .015))
 
 
 def scan_fixed_watermark(pages: Iterable[np.ndarray | None], selected: np.ndarray, rect: tuple[int, int, int, int],
@@ -180,5 +204,5 @@ def scan_fixed_watermark(pages: Iterable[np.ndarray | None], selected: np.ndarra
         if fitted is not None:
             black = np.where(fitted.mask[..., None], fitted.overlay, 0)
             mask = fitted.mask
-    samples = _flat_samples(white, black, mask)
+    samples = _flat_samples(white, black, mask, opaque_outline=_measured_bright_outline(found, mask))
     return WatermarkScan(samples, len(found), checked, '' if samples else 'size')

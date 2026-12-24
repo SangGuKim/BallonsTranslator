@@ -258,6 +258,48 @@ class DrawingInpainterTest(unittest.TestCase):
         self.assertEqual(combo.currentIndex(), 2)
         self.assertEqual(pcfg.drawpanel.rectool_method, 2)
 
+    def test_watermark_actions_share_one_method_and_keep_saved_ids(self) -> None:
+        self.panel.rectTool.click()
+        controls = self.panel.rectPanel
+        combo = controls.methodComboBox
+        combo.setCurrentIndex(combo.findText(controls.tr('Watermark')))
+        combo.activated.emit(combo.currentIndex())
+        self.assertEqual(pcfg.drawpanel.rectool_method, 7)
+        self.assertFalse(controls.erase_all_btn.isHidden())
+        for method, collecting in ((5, False), (6, True), (7, False)):
+            with self.subTest(method=method):
+                action = controls.watermark_action
+                action.setCurrentIndex(action.findData(method))
+                action.activated.emit(action.currentIndex())
+                self.assertEqual(pcfg.drawpanel.rectool_method, method)
+                self.assertEqual(controls.sample_options.isHidden(), not collecting)
+                self.assertFalse(controls.template_manage_btn.isHidden())
+                self.assertEqual(controls.erase_all_btn.isHidden(), method != 7)
+                self.panel.set_config(DrawPanelConfig(rectool_method=method))
+                self.assertEqual(controls.method(), method)
+                self.assertEqual(combo.currentText(), controls.tr('Watermark'))
+        self.panel.rectTool.click()
+        combo.setCurrentIndex(3)
+        combo.activated.emit(3)
+        self.assertEqual(pcfg.drawpanel.rectool_method, 3)
+        self.assertTrue(controls.watermark_action.isHidden())
+        self.assertTrue(controls.template_manage_btn.isHidden())
+        project = self.canvas.imgtrans_proj
+        background = np.full((16, 16, 3), 255, np.uint8)
+        image = background.copy()
+        image[4:12, 5:11] = (230, 140, 120)
+        with tempfile.TemporaryDirectory() as directory, patch.object(self.canvas, 'updateLayers'):
+            project.directory = directory
+            project.img_array = image.copy()
+            project.inpainted_array = image.copy()
+            project.mask_array = np.zeros((16, 16), np.uint8)
+            controls.dilate_slider.setValue(0)
+            self.panel.on_end_create_rect(QRectF(0, 0, 16, 16), 0)
+            self.panel.on_rect_inpaintbtn_clicked()
+            np.testing.assert_array_equal(project.inpainted_array, background)
+            from ballontranslator.utils.watermark_templates import load_watermark_samples
+            self.assertFalse(load_watermark_samples(directory))
+
     def test_flat_background_rectangle_fills_contours_and_reaches_page_edge(self) -> None:
         project = self.canvas.imgtrans_proj
         self.panel.rectTool.click()
@@ -315,7 +357,7 @@ class DrawingInpainterTest(unittest.TestCase):
             run.assert_called_once_with(inpaint_dict=request)
         np.testing.assert_array_equal(project.inpainted_array, image)
 
-    def test_background_fill_collects_and_restores_a_translucent_template(self) -> None:
+    def test_sample_collection_with_fill_and_restoration_of_translucent_template(self) -> None:
         from ballontranslator.ui.image_edit import ImageEditMode
         project = self.canvas.imgtrans_proj
         self.panel.rectTool.click()
@@ -331,13 +373,15 @@ class DrawingInpainterTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory, patch.object(self.canvas, 'updateLayers'):
             project.directory = directory
-            controls.methodComboBox.setCurrentIndex(3)
-            controls.methodComboBox.activated.emit(3)
+            controls.set_method(6)
+            controls.on_inpaint_seg_method_changed()
+            controls.sample_source.setCurrentIndex(1)
+            controls.sample_fill.setChecked(True)
             for background in (0, 255):
-                project.inpainted_array = compose(np.full((14, 14, 3), background, np.uint8))
+                project.img_array = compose(np.full((14, 14, 3), background, np.uint8))
+                project.inpainted_array = project.img_array.copy()
                 project.mask_array = np.zeros((14, 14), np.uint8)
                 self.panel.on_end_create_rect(QRectF(0, 0, 14, 14), 0)
-                self.panel.on_rect_inpaintbtn_clicked()
                 np.testing.assert_array_equal(project.inpainted_array, np.full((14, 14, 3), background, np.uint8))
             from pathlib import Path
             self.assertEqual(len(list((Path(directory) / 'assets' / 'watermark_templates').glob('*.npz'))), 2)
@@ -345,8 +389,8 @@ class DrawingInpainterTest(unittest.TestCase):
             composite = compose(background)
             project.inpainted_array = composite.copy()
             project.mask_array = np.zeros((14, 14), np.uint8)
-            controls.methodComboBox.setCurrentIndex(5)
-            controls.methodComboBox.activated.emit(5)
+            controls.set_method(5)
+            controls.on_inpaint_seg_method_changed()
             self.panel.on_end_create_rect(QRectF(0, 0, 14, 14), 0)
             request = self.panel.rect_inpaint_dict
             self.assertIsNotNone(request['template_restored'])
@@ -467,8 +511,8 @@ class DrawingInpainterTest(unittest.TestCase):
             self.canvas.setPaintMode(True)
             self.panel.rectTool.click()
             controls = self.panel.rectPanel
-            controls.methodComboBox.setCurrentIndex(6)
-            controls.methodComboBox.activated.emit(6)
+            controls.set_method(6)
+            controls.on_inpaint_seg_method_changed()
             self.app.processEvents()
             view = self.canvas.gv
             viewport = view.viewport()
@@ -550,8 +594,8 @@ class DrawingInpainterTest(unittest.TestCase):
         controls = self.panel.rectPanel
         with tempfile.TemporaryDirectory() as directory:
             project.directory = directory
-            controls.methodComboBox.setCurrentIndex(6)
-            controls.methodComboBox.activated.emit(6)
+            controls.set_method(6)
+            controls.on_inpaint_seg_method_changed()
             controls.dilate_slider.setValue(0)
             for level in (0, 255):
                 # A nearly flat background surrounds a colored mark and a neutral
@@ -591,8 +635,8 @@ class DrawingInpainterTest(unittest.TestCase):
             project.img_array = original
             project.inpainted_array = blank.copy()
             project.mask_array = np.zeros((16, 16), np.uint8)
-            controls.methodComboBox.setCurrentIndex(6)
-            controls.methodComboBox.activated.emit(6)
+            controls.set_method(6)
+            controls.on_inpaint_seg_method_changed()
             controls.dilate_slider.setValue(0)
             controls.autoChecker.setChecked(True)
             controls.sample_group.setEditText('Rabbit')
@@ -654,8 +698,8 @@ class DrawingInpainterTest(unittest.TestCase):
             project.img_array = composite.copy()
             project.inpainted_array = composite.copy()
             project.mask_array = np.zeros((16, 16), np.uint8)
-            controls.methodComboBox.setCurrentIndex(6)
-            controls.methodComboBox.activated.emit(6)
+            controls.set_method(6)
+            controls.on_inpaint_seg_method_changed()
             self.panel.on_end_create_rect(QRectF(0, 0, 16, 16), 0)
             window = HistoryWindow()
             window.drawingPanel = self.panel
@@ -696,8 +740,8 @@ class DrawingInpainterTest(unittest.TestCase):
             project.img_array = composite.copy()
             project.inpainted_array = composite.copy()
             project.mask_array = np.zeros((16, 16), np.uint8)
-            controls.methodComboBox.setCurrentIndex(6)
-            controls.methodComboBox.activated.emit(6)
+            controls.set_method(6)
+            controls.on_inpaint_seg_method_changed()
             controls.dilate_slider.setValue(0)
             controls.sample_fill.setChecked(True)
             self.panel.on_end_create_rect(QRectF(0, 0, 16, 16), 0)
@@ -952,7 +996,7 @@ class DrawingInpainterTest(unittest.TestCase):
             project.inpainted_array = rotated.copy()
             project.mask_array = np.zeros((100, 100), np.uint8)
             self.panel.rectTool.click()
-            controls.methodComboBox.setCurrentIndex(5)
+            controls.set_method(5)
             controls.autoChecker.setChecked(True)
             # Off by default: the mismatch is reported at once, as before.
             self.assertFalse(controls.template_transform_checker.isChecked())
@@ -1023,7 +1067,7 @@ class DrawingInpainterTest(unittest.TestCase):
                 patch.object(self.canvas, 'drawMode', return_value=True):
             project.directory = directory
             self.panel.rectTool.click()
-            controls.methodComboBox.setCurrentIndex(7)
+            controls.set_method(7)
             controls.template_color_mode.setCurrentIndex(controls.template_color_mode.findData('color'))
             controls.autoChecker.setChecked(True)
             # Flat areas need no template; there is nothing to switch to.
@@ -1175,7 +1219,7 @@ class DrawingInpainterTest(unittest.TestCase):
                 patch.object(self.canvas, 'drawMode', return_value=True):
             project.directory = directory
             self.panel.rectTool.click()
-            controls.methodComboBox.setCurrentIndex(6)
+            controls.set_method(6)
             controls.sample_all_pages.setChecked(True)
             # A sample of the same mark with a wrong manual opacity, and one of another mark.
             mask = np.zeros((60, 80), np.uint8)
@@ -1418,7 +1462,7 @@ class DrawingInpainterTest(unittest.TestCase):
             project.mask_array = np.zeros((100, 100), np.uint8)
             self.panel.rectTool.click()
             controls = self.panel.rectPanel
-            controls.methodComboBox.setCurrentIndex(6)
+            controls.set_method(6)
             mode = controls.sample_color_mode
             mode.setCurrentIndex(mode.findData('color'))
             self.panel.on_end_create_rect(QRectF(5, 5, 90, 90), 0)
@@ -1444,6 +1488,50 @@ class DrawingInpainterTest(unittest.TestCase):
             project.img_array = self._stamped(np.full((100, 100, 3), 255, np.uint8), 0, 1, (230, 60, 120))
             self.panel.on_end_create_rect(QRectF(5, 5, 90, 90), 0)
             self.assertEqual(sorted(entry.colored for entry in load_watermark_samples(directory)), [False, True])
+
+    def test_measured_outline_and_removal_override_survive_template_zip(self) -> None:
+        from ballontranslator.ui.watermark_manager_dialog import WatermarkManagerDialog
+        from ballontranslator.utils.watermark_scan import _measured_bright_outline
+        from ballontranslator.utils.watermark_templates import (
+            export_watermark_samples, import_watermark_samples, load_watermark_templates,
+            prepare_watermark_sample, save_watermark_management, save_watermark_sample,
+        )
+
+        shape = np.zeros((30, 48), bool)
+        shape[8:21, 10:38] = True
+        evidence = np.full((30, 48, 3), 42, np.uint8)
+        evidence[9:12, 12:36] = 235
+        self.assertFalse(_measured_bright_outline([evidence], shape))
+        self.assertTrue(_measured_bright_outline([evidence] * 3, shape))
+        ink = np.array((230, 60, 120))
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as target:
+            for level in (255, 0):
+                pixels = np.full(evidence.shape, level, np.uint8)
+                pixels[shape] = np.rint(.7 * level + .3 * ink).astype(np.uint8)
+                sample = prepare_watermark_sample(pixels, np.full(3, level, np.uint8), shape,
+                                                   opaque_outline=level == 0)
+                self.assertTrue(save_watermark_sample(source, sample))
+            _, (template,) = load_watermark_templates(source)
+            self.assertTrue(template.uses_inpaint)
+            dialog = WatermarkManagerDialog(source)
+            try:
+                for mode, inpaint in (('restore', False), ('inpaint', True), ('auto', True), ('restore', False)):
+                    action = dialog.removal_selector
+                    action.setCurrentIndex(action.findData(mode))
+                    action.activated.emit(action.currentIndex())
+                    save_watermark_management(source, dialog.management)
+                    _, (template,) = load_watermark_templates(source)
+                    self.assertEqual(template.removal, mode)
+                    self.assertEqual(template.uses_inpaint, inpaint)
+            finally:
+                dialog.deleteLater()
+            archive = os.path.join(source, 'templates.zip')
+            self.assertEqual(export_watermark_samples(source, archive), 2)
+            self.assertEqual(import_watermark_samples(target, archive), 2)
+            _, (template,) = load_watermark_templates(target)
+            self.assertEqual(template.removal, 'restore')
+            self.assertTrue(template.opaque_outline)
+            self.assertFalse(template.uses_inpaint)
 
     def test_manual_opacity_restores_from_one_white_sample_in_an_automatic_group(self) -> None:
         from ballontranslator.ui.watermark_manager_dialog import WatermarkManagerDialog

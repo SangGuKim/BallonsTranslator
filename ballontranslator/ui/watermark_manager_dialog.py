@@ -6,7 +6,7 @@ import numpy as np
 from qtpy.QtCore import QSize, Qt, QSignalBlocker, QStringListModel
 from qtpy.QtGui import QIcon, QPixmap
 from qtpy.QtWidgets import (
-    QAbstractItemView, QCheckBox, QCompleter, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
+    QAbstractItemView, QCheckBox, QComboBox, QCompleter, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListView,
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
@@ -16,7 +16,7 @@ from ballontranslator.utils.watermark_templates import (
     analyze_watermark_samples, drop_empty_watermark_groups, load_watermark_management, load_watermark_samples,
     merged_watermark_groups, move_watermark_samples, refit_watermark_opacity, restore_watermark_sample,
     set_watermark_group_merged, set_watermark_group_opacity, estimate_watermark_opacity,
-    watermark_group_names, watermark_group_opacity,
+    watermark_group_names, watermark_group_opacity, watermark_group_removal, set_watermark_group_removal,
 )
 from .framelesswindow import DialogCloseButton, OutsideClickFramelessMixin
 from .misc import ndarray2pixmap
@@ -140,6 +140,17 @@ class WatermarkManagerDialog(OutsideClickFramelessMixin, QDialog):
         right.addLayout(opacity_row)
         self.opacity_estimate = QLabel(surface)
         right.addWidget(self.opacity_estimate)
+        removal_row = QHBoxLayout()
+        self.removal_label = QLabel(self.tr('Removal method'), surface)
+        self.removal_selector = QComboBox(surface)
+        self.removal_selector.addItem(self.tr('Automatic'), 'auto')
+        self.removal_selector.addItem(self.tr('Inverse restoration'), 'restore')
+        self.removal_selector.addItem(self.tr('Fill and inpaint'), 'inpaint')
+        self.removal_selector.activated.connect(self._removal_changed)
+        self.removal_label.setBuddy(self.removal_selector)
+        removal_row.addWidget(self.removal_label)
+        removal_row.addWidget(self.removal_selector, 1)
+        right.addLayout(removal_row)
         previews = QHBoxLayout()
         self.previews: list[QLabel] = []
         captions = (self.tr('On white'), self.tr('Opacity'), self.tr('Confidence'), self.tr('Restored sample'))
@@ -358,10 +369,14 @@ class WatermarkManagerDialog(OutsideClickFramelessMixin, QDialog):
                 self._show_template(template, watermark_group_opacity(self.management, group) is not None)
         with QSignalBlocker(self.merge_checker):
             self.merge_checker.setChecked(group in merged_watermark_groups(self.management))
+        with QSignalBlocker(self.removal_selector):
+            self.removal_selector.setCurrentIndex(self.removal_selector.findData(watermark_group_removal(self.management, group)))
         self._show_opacity(group)
         is_variant = entry is not None and entry[0] != EXCLUDED_KIND
         for widget in (self.merge_checker, self.opacity_checker, self.opacity_slider, self.opacity_label, self.opacity_estimate):
             widget.setVisible(is_variant)
+        self.removal_label.setVisible(is_variant)
+        self.removal_selector.setVisible(is_variant)
         used = set(template.sources) if template is not None else set()
         self.sample_title.setText(self.tr('Samples: %1').replace('%1', str(len(samples))))
         with QSignalBlocker(self.sample_list):
@@ -536,6 +551,18 @@ class WatermarkManagerDialog(OutsideClickFramelessMixin, QDialog):
         self._shown = group, frozenset(sample.name for sample in variant.samples)
         self._refresh()
 
+    def _removal_changed(self) -> None:
+        variant = self._current_variant()
+        if variant is None:
+            return
+        mode = self.removal_selector.currentData()
+        if mode == watermark_group_removal(self.management, variant.group):
+            return
+        group = self._named_group(variant)
+        set_watermark_group_removal(self.management, group, mode)
+        self._shown = group, frozenset(sample.name for sample in variant.samples)
+        self._refresh()
+
     def _opacity_toggled(self, manual: bool) -> None:
         variant = self._current_variant()
         if variant is None:
@@ -552,7 +579,8 @@ class WatermarkManagerDialog(OutsideClickFramelessMixin, QDialog):
         if variant is None:
             return
         set_watermark_group_opacity(self.management, variant.group, opacity)
-        self.variants = refit_watermark_opacity(self.variants, variant.group, opacity)
+        self.variants = refit_watermark_opacity(self.variants, variant.group, opacity,
+                                               watermark_group_removal(self.management, variant.group))
         number = 0
         for row in range(self.group_list.count()):
             item = self.group_list.item(row)

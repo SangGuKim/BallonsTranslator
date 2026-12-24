@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from typing import Callable, List, Optional, Union
 import os.path as osp
 
+import cv2
 import numpy as np
 from packaging.requirements import Requirement
 from qtpy.QtCore import QThread, Signal, QObject, QLocale, QTimer
@@ -2414,6 +2415,15 @@ class ModuleManager(QObject):
                 for key in ('img', 'inpainted', 'mask'):
                     inpaint_dict[key] = inpaint_dict[key][region].copy()
                 inpaint_dict['inpaint_rect'] = edit_rect
+            if (finish := request.get('watermark_finish')) is not None:
+                filled, selected, grayscale = finish
+                drawn = inpaint_dict['inpainted'][..., :3]
+                if grayscale:
+                    drawn = cv2.cvtColor(cv2.cvtColor(drawn, cv2.COLOR_RGB2GRAY), cv2.COLOR_GRAY2RGB)
+                result = filled.copy()
+                left = inpaint_dict['mask'] > 0
+                result[..., :3][left] = drawn[left]
+                inpaint_dict.update(inpainted=result, mask=selected)
             self.canvas_inpaint_finished.emit(inpaint_dict)
         else:
             reason = 'source image changed' if request is not None else 'page changed or request cancelled'
@@ -2512,6 +2522,11 @@ class ModuleManager(QObject):
         worker_request.pop('inpainter')
         # Native modules may edit their input; keep the comparison snapshot intact.
         worker_request['img'] = inpaint_dict['img'].copy()
+        if (finish := worker_request.pop('watermark_finish', None)) is not None:
+            # Keep the original comparison snapshot. Only the model sees the prefilled crop.
+            left, top = inpaint_dict['inpaint_rect'][:2]
+            x1, y1, x2, y2 = inpaint_dict['edit_rect']
+            worker_request['img'][y1 - top:y2 - top, x1 - left:x2 - left] = finish[0]
         self.inpaint(**worker_request)
 
     def _fail_pending_canvas_inpaint(self, reason: str = 'preparation failed or cancelled') -> None:

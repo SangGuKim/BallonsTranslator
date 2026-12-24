@@ -5697,8 +5697,8 @@ Each margin is capped at half the edit width or height, then limited to the padd
         <translation>자동은 색이 있는 부분이 20% 미만이면 흑백 워터마크로 보고, 진한 글자는 수집하지 않습니다. 흑백 워터마크는 단색 배경(흰 배경 권장)에서 워터마크만 들어가게 사각형을 그린 다음, 템플릿 관리에서 불투명도를 지정하십시오.</translation>
     </message>
     <message>
-        <source>Erase Watermark</source>
-        <translation>워터마크 지우기</translation>
+        <source>Automatic removal</source>
+        <translation>자동 제거</translation>
     </message>
     <message>
         <source>Retry with the Other Method</source>
@@ -5731,6 +5731,10 @@ Each margin is capped at half the edit width or height, then limited to the padd
     <message>
         <source>Restore the pages as they were before the last run. Available until another project is opened or the program is closed.</source>
         <translation>마지막으로 실행하기 전 상태로 쪽을 되돌립니다. 다른 프로젝트를 열거나 프로그램을 닫기 전까지 사용할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Watermark</source>
+        <translation>워터마크</translation>
     </message>
 </context>
 <context>
@@ -8314,6 +8318,22 @@ qipao,qipao2</translation>
     <message>
         <source>Or set the opacity manually above, which needs only the white sample.</source>
         <translation>또는 위에서 불투명도를 직접 지정하십시오. 흰 배경 샘플만 있으면 됩니다.</translation>
+    </message>
+    <message>
+        <source>Removal method</source>
+        <translation>제거 방식</translation>
+    </message>
+    <message>
+        <source>Automatic</source>
+        <translation>자동</translation>
+    </message>
+    <message>
+        <source>Inverse restoration</source>
+        <translation>역산 복원</translation>
+    </message>
+    <message>
+        <source>Fill and inpaint</source>
+        <translation>채우기·인페인팅</translation>
     </message>
 </context>
 </TS>

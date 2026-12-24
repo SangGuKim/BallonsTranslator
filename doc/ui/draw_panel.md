@@ -83,9 +83,11 @@ contours around pixels whose RGB channel range exceeds four levels, applies dila
 and submits the resulting mask to the selected inpainter. Rectangle crops use
 exclusive right/bottom bounds so edge pixels are included.
 
-Background filling can collect small colored marks on grayscale backgrounds
-as immutable samples under the project's `assets/watermark_templates` directory.
-**Collect Template Sample** saves a rectangle from the original or edited page
+The rectangle method **Watermark** contains automatic removal, template restoration
+and sample collection. Its action selector retains the saved method IDs 7, 5 and 6.
+Ordinary background filling and color-component masking remain independent.
+**Collect Template Sample** saves an immutable sample under the project's
+`assets/watermark_templates` directory from the original or edited page
 on mouse release, with optional flat-background filling, including previously
 collected samples. Escape cancels an unfinished drag; subsequent drags collect
 more samples without locking the rectangle tool. Right-button dragging restores
@@ -130,7 +132,7 @@ otherwise the bright and dark extremes of all pages are combined. The result is
 stored as an ordinary white and black sample pair. Earlier samples of the mark are
 excluded and the group's manual opacity is cleared; one undo command reverts both.
 
-**Erase Watermark** chooses between filling and restoring per rectangle. A matched
+**Automatic removal** chooses between filling and restoring per rectangle. A matched
 template locates the mark; `_fill_around_mark()` then fills it if one color
 surrounds the mark and the restored pixels show that color below it, and otherwise
 the restoration is kept, with `_clean_restored_background()` painting only its
@@ -149,11 +151,16 @@ changed through ordinary undo commands. Erasing again from the original replaces
 only the mark and earlier masks that end near it, so erased text survives. The last
 batch can be taken back until the project changes; pages edited since are kept.
 
-Nothing below an opaque mark (`WatermarkTemplate.opaque`) can be restored. The batch
-fills it where the surroundings are one color and passes only the parts near other
-artwork to the drawing inpainter, because models leave smudges on plain paper. The
-model is prepared before any page changes, shared by the workers behind a lock, and
-must not need a prompt. Inpainted pages are listed for review.
+The group removal policy is automatic, inverse restoration, or fill and inpaint.
+Automatic treats a contiguous near-opaque stroke as sufficient, even when it is
+only part of the mark. Fixed-position scans also record repeated bright neutral
+strokes over darker surroundings as outline evidence on the measured sample.
+Rectangle automatic removal and batch removal use the same policy. A forced
+inverse uses the fitted model directly. Fill and inpaint fills locally flat areas and applies the rectangle dilation setting
+only to the mask sent to the drawing inpainter. Rectangle processing uses the existing worker and commits the filled
+and inpainted pixels as one edit after source validation. For batch processing,
+the prepared non-prompt model is shared behind a lock and inpainted pages are
+listed for review.
 
 Restoration first compares chroma as collected, on the GUI thread. If no template
 matches, it rescores the best places on colored backgrounds with the median

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from hashlib import sha256
 from pathlib import Path
@@ -28,6 +29,7 @@ KIND_SCORE = 0.45
 MATCH_SCORE = 0.20
 # Group-level settings share management.json with the per-sample entries.
 # Sample names are 64 hex digits, so this key cannot name a sample.
+REMOVAL_MODES = ('auto', 'restore', 'inpaint')
 GROUP_SETTINGS_KEY = '__groups__'
 # Pixel levels a sample may stray toward the other backgrounds. JPEG noise on
 # clean samples stays below about 8; artwork under a mark exceeds 40.
@@ -50,6 +52,7 @@ class WatermarkSample:
     image: np.ndarray
     background: np.ndarray | None
     mask: np.ndarray
+    opaque_outline: bool = False
 
     @property
     def colored(self) -> bool:
@@ -68,6 +71,8 @@ class WatermarkTemplate:
     confidence: np.ndarray | None = None
     # Names of the samples whose pixels were fitted into this template.
     sources: tuple[str, ...] = ()
+    removal: str = 'auto'
+    opaque_outline: bool = False
 
     @property
     def colored(self) -> bool:
@@ -76,7 +81,21 @@ class WatermarkTemplate:
     @property
     def opaque(self) -> bool:
         """Whether a good part of the mark hides the artwork completely, so that nothing can be restored there."""
-        return bool(np.mean(self.transmission[self.mask] < .1) >= .15)
+        if self.opaque_outline:
+            return True
+        opaque = (self.transmission < .1) & self.mask
+        count = np.count_nonzero(opaque)
+        if count and count >= .15 * np.count_nonzero(self.mask):
+            return True
+        if count < 12:
+            return False
+        _, _, stats, _ = cv2.connectedComponentsWithStats(opaque.astype(np.uint8), connectivity=8)
+        return bool(np.any(stats[1:, cv2.CC_STAT_AREA] >= 12))
+
+    @property
+    def uses_inpaint(self) -> bool:
+        """Resolve the saved policy against the template's measured opacity."""
+        return self.removal == 'inpaint' or (self.removal == 'auto' and self.opaque)
 
     def locate(self, chroma: np.ndarray, maximum_score: float, *,
                recheck: bool = False) -> tuple[float, tuple[int, int]] | None:
@@ -244,7 +263,8 @@ def collect_watermark_sample(project_dir: str | None, image: np.ndarray, backgro
 
 
 def prepare_watermark_sample(image: np.ndarray, background: np.ndarray | None,
-                             mask: np.ndarray, *, grayscale: bool = False) -> WatermarkSample | None:
+                             mask: np.ndarray, *, grayscale: bool = False,
+                             opaque_outline: bool = False) -> WatermarkSample | None:
     """Validate and crop a watermark from actual page pixels.
 
     Grayscale marks look like ordinary text, so callers must request them
@@ -273,7 +293,9 @@ def prepare_watermark_sample(image: np.ndarray, background: np.ndarray | None,
         rgb = np.repeat(np.rint(rgb.astype(np.float32) @ LUMA).astype(np.uint8)[..., None], 3, axis=2)
         bg = np.full(3, np.rint(bg.astype(np.float32) @ LUMA), np.uint8)
     key = sha256(np.array(rgb.shape, dtype=np.int32).tobytes() + rgb.tobytes() + bg.tobytes() + selected.tobytes()).hexdigest()
-    return WatermarkSample(key, rgb, bg if bg.size else None, selected)
+    if opaque_outline:
+        key = sha256((key + ':opaque-outline').encode('ascii')).hexdigest()
+    return WatermarkSample(key, rgb, bg if bg.size else None, selected, opaque_outline)
 
 
 def store_watermark_sample(project_dir: str | None, image: np.ndarray, background: np.ndarray | None,
@@ -298,7 +320,8 @@ def save_watermark_sample(project_dir: str | None, sample: WatermarkSample) -> b
             temporary = Path(stream.name)
             try:
                 np.savez_compressed(stream, image=sample.image, mask=sample.mask,
-                                    background=sample.background if sample.background is not None else np.empty(0, np.uint8))
+                                    background=sample.background if sample.background is not None else np.empty(0, np.uint8),
+                                    opaque_outline=np.bool_(sample.opaque_outline))
             except BaseException:
                 stream.close()
                 temporary.unlink(missing_ok=True)
@@ -322,12 +345,16 @@ def _decode_sample(name: str, data: bytes) -> WatermarkSample:
             raise ValueError('oversized sample arrays')
     with np.load(BytesIO(data), allow_pickle=False) as payload:
         image, bg, mask = payload['image'], payload['background'], payload['mask']
+        outline = payload.get('opaque_outline', np.bool_(False))
+        if np.shape(outline) != () or np.asarray(outline).dtype != np.bool_:
+            LOGGER.warning('Ignoring invalid watermark sample outline evidence.')
+            outline = False
     if (image.dtype != np.uint8 or image.ndim != 3 or image.shape[2] != 3
             or min(image.shape[:2]) < 3 or max(image.shape[:2]) > MAX_TEMPLATE_SIDE
             or bg.shape not in ((3,), (0,)) or bg.dtype != np.uint8 or mask.shape != image.shape[:2]
             or mask.dtype != np.bool_ or not mask.any() or (bg.size and np.ptp(bg) > 8)):
         raise ValueError('invalid sample data')
-    return WatermarkSample(name, image, bg if bg.size else None, mask)
+    return WatermarkSample(name, image, bg if bg.size else None, mask, bool(outline))
 
 
 def load_watermark_samples(project_dir: str | None) -> list[WatermarkSample]:
@@ -345,7 +372,7 @@ def load_watermark_samples(project_dir: str | None) -> list[WatermarkSample]:
     return samples
 
 
-def _normalize_group_settings(data: object) -> dict[str, dict[str, bool | int]]:
+def _normalize_group_settings(data: object) -> dict[str, dict[str, bool | int | str]]:
     """Keep the valid settings of each named group.
 
     >>> _normalize_group_settings({'Rabbit': {'merge': True, 'opacity': 30}})
@@ -359,7 +386,7 @@ def _normalize_group_settings(data: object) -> dict[str, dict[str, bool | int]]:
         if not isinstance(group, str) or not group.strip() or not isinstance(values, dict):
             LOGGER.warning('Ignoring invalid watermark group setting.')
             continue
-        settings: dict[str, bool | int] = {}
+        settings: dict[str, bool | int | str] = {}
         merge = values.get('merge', False)
         if type(merge) is not bool:
             LOGGER.warning('Ignoring invalid watermark group merge setting.')
@@ -370,6 +397,11 @@ def _normalize_group_settings(data: object) -> dict[str, dict[str, bool | int]]:
             settings['opacity'] = opacity
         elif opacity is not None:
             LOGGER.warning('Ignoring invalid watermark group opacity.')
+        removal = values.get('removal', 'auto')
+        if removal not in REMOVAL_MODES:
+            LOGGER.warning('Ignoring invalid watermark group removal mode.')
+        elif removal != 'auto':
+            settings['removal'] = removal
         if settings:
             normalized[group.strip()] = settings
     return normalized
@@ -389,7 +421,24 @@ def watermark_group_opacity(management: dict[str, dict[str, object]], group: str
     return management.get(GROUP_SETTINGS_KEY, {}).get(group, {}).get('opacity')
 
 
-def _set_group_setting(management: dict[str, dict[str, object]], group: str, key: str, value: bool | int | None) -> None:
+def watermark_group_removal(management: dict[str, dict[str, object]], group: str) -> str:
+    return management.get(GROUP_SETTINGS_KEY, {}).get(group, {}).get('removal', 'auto')
+
+
+def set_watermark_group_removal(management: dict[str, dict[str, object]], group: str, mode: str) -> None:
+    """Stage a removal policy, omitting the default from saved group settings.
+
+    >>> management = {}
+    >>> set_watermark_group_removal(management, 'Mark', 'inpaint')
+    >>> watermark_group_removal(management, 'Mark')
+    'inpaint'
+    """
+    if mode not in REMOVAL_MODES:
+        raise ValueError('Invalid watermark removal mode')
+    _set_group_setting(management, group, 'removal', None if mode == 'auto' else mode)
+
+
+def _set_group_setting(management: dict[str, dict[str, object]], group: str, key: str, value: bool | int | str | None) -> None:
     groups = management.setdefault(GROUP_SETTINGS_KEY, {})
     settings = groups.setdefault(group, {})
     if value is None:
@@ -541,7 +590,7 @@ def export_watermark_samples(project_dir: str | None, archive_path: str) -> int:
                 buffer = BytesIO()
                 np.savez_compressed(buffer, image=sample.image,
                                     background=sample.background if sample.background is not None else np.empty(0, np.uint8),
-                                    mask=sample.mask)
+                                    mask=sample.mask, opaque_outline=np.bool_(sample.opaque_outline))
                 archive.writestr(sample.name + '.npz', buffer.getvalue())
         temporary.replace(destination)
     finally:
@@ -568,21 +617,27 @@ def import_watermark_samples(project_dir: str | None, archive_path: str) -> int:
                 if entry.is_dir() or not entry.filename.endswith('.npz') or entry.file_size > 4 * 1024 * 1024:
                     raise ValueError('unexpected archive entry')
                 sample = _decode_sample(Path(entry.filename).stem, archive.read(entry))
-                imported += int(collect_watermark_sample(project_dir, sample.image, sample.background, sample.mask))
-                archive_names.add(sample.name)
+                prepared = prepare_watermark_sample(sample.image, sample.background, sample.mask,
+                                                     grayscale=not sample.colored, opaque_outline=sample.opaque_outline)
+                if prepared is not None:
+                    imported += int(save_watermark_sample(project_dir, prepared))
+                    archive_names.add(prepared.name)
             except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as error:
                 LOGGER.warning('Ignoring invalid imported watermark sample %s: %s', entry.filename, error)
     if imported_management:
         management = load_watermark_management(project_dir)
         present = {sample.name for sample in load_watermark_samples(project_dir)}
-        original = management.copy()
+        original = deepcopy(management)
         for name in archive_names & present:
             if name in imported_management and name not in management:
                 management[name] = imported_management[name]
-        # Only merged groups are stored, so an imported merge is added and
-        # never undoes a merge chosen in this project.
+        # Import explicit policies without replacing settings already chosen here.
         for group in merged_watermark_groups(imported_management) - merged_watermark_groups(management):
             set_watermark_group_merged(management, group, True)
+        for group in watermark_group_names(imported_management):
+            mode = watermark_group_removal(imported_management, group)
+            if mode != 'auto' and watermark_group_removal(management, group) == 'auto':
+                set_watermark_group_removal(management, group, mode)
         if management != original:
             save_watermark_management(project_dir, management)
     return imported
@@ -991,14 +1046,14 @@ def _fit_entries(name: str, label: str, entries: list[WatermarkSample], members:
     return template
 
 
-def refit_watermark_opacity(variants: list[WatermarkVariant], group: str, opacity: int) -> list[WatermarkVariant]:
+def refit_watermark_opacity(variants: list[WatermarkVariant], group: str, opacity: int, removal: str = 'auto') -> list[WatermarkVariant]:
     """Refit only a named group's templates for a new manual opacity.
 
     Opacity does not affect how samples are split, so this skips the pairwise
     alignment of a full analysis and can follow a slider.
     """
     members = [sample for variant in variants if variant.group == group for sample in variant.samples]
-    return [replace(variant, template=_fit_entries(variant.kind, group, list(variant.samples), members, opacity))
+    return [replace(variant, template=_removal_template(_fit_entries(variant.kind, group, list(variant.samples), members, opacity), members, removal))
             if variant.group == group else variant for variant in variants]
 
 
@@ -1044,6 +1099,13 @@ def estimate_watermark_opacity(variants: list[WatermarkVariant]) -> OpacityEstim
     return OpacityEstimate(float(np.median(bounds)))
 
 
+def _removal_template(template: WatermarkTemplate | None, members: list[WatermarkSample],
+                      removal: str) -> WatermarkTemplate | None:
+    if template is None:
+        return None
+    return replace(template, removal=removal, opaque_outline=any(sample.opaque_outline for sample in members))
+
+
 def analyze_watermark_samples(samples: list[WatermarkSample],
                               management: dict[str, dict[str, object]]) -> list[WatermarkVariant]:
     """Split enabled samples into marks and exactly aligned variants, fitting each variant.
@@ -1068,11 +1130,12 @@ def analyze_watermark_samples(samples: list[WatermarkSample],
     variants = []
     for group, kind, members in kinds:
         opacity = watermark_group_opacity(management, group) if group else None
+        removal = watermark_group_removal(management, group)
         if group in merged:
             # One template per mark. Restoration is slightly less exact for a
             # variant that had a template of its own, but covers every variant.
             template = _fit_group('group-' + sha256(group.encode('utf-8')).hexdigest()[:16], group, members, members, opacity)
-            variants.append(WatermarkVariant(group, kind, tuple(members), template,
+            variants.append(WatermarkVariant(group, kind, tuple(members), _removal_template(template, members, removal),
                                              _variant_deviating(members, members)))
             continue
         clusters = [[members[index] for index in cluster]
@@ -1085,7 +1148,7 @@ def analyze_watermark_samples(samples: list[WatermarkSample],
             # Naming a group asserts that its variants show the same mark, so a
             # variant without enough contrast may borrow its siblings' samples.
             template = _fit_entries(prefix + suffix, label, entries, members if group else entries, opacity)
-            variants.append(WatermarkVariant(group, kind, tuple(entries), template,
+            variants.append(WatermarkVariant(group, kind, tuple(entries), _removal_template(template, members, removal),
                                              _variant_deviating(entries, members)))
     return variants
 
@@ -1182,7 +1245,7 @@ class WatermarkLocator:
         return found
 
 
-def restore_watermark(image: np.ndarray, templates: list[WatermarkTemplate], name: str | None = None) -> tuple[str, np.ndarray, np.ndarray] | None:
+def locate_watermark(image: np.ndarray, templates: list[WatermarkTemplate], name: str | None = None) -> tuple[WatermarkTemplate, tuple[int, int]] | None:
     if not templates:
         return None
     chroma = _chroma(image)
@@ -1204,6 +1267,14 @@ def restore_watermark(image: np.ndarray, templates: list[WatermarkTemplate], nam
     if best is None:
         return None
     _, position, template = best
+    return template, position
+
+
+def restore_watermark(image: np.ndarray, templates: list[WatermarkTemplate], name: str | None = None) -> tuple[str, np.ndarray, np.ndarray] | None:
+    match = locate_watermark(image, templates, name)
+    if match is None:
+        return None
+    template, position = match
     restored = template.restore(image, position)
     if restored is None:
         return None
